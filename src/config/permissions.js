@@ -29,6 +29,7 @@ const ROLE_PERMISSIONS = {
     'lab:tests', // the list of tests
     'lab:view',
     'lab:order',
+    'insurer:manage', // a patient's own insurance needs patient:manage
     'ward:manage', // wards, beds and their prices
     'deposit:view', // paying in needs bill:create, giving back bill:refund
     'admission:view',

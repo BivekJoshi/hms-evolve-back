@@ -25,6 +25,18 @@ import {
 } from '../controllers/hospital/doctor.controller.js';
 import { getOverview } from '../controllers/hospital/hospital.controller.js';
 import {
+  addInsurer,
+  addPatientInsurance,
+  deletePatientInsurance,
+  editInsurer,
+  editPatientInsurance,
+  getInsurance,
+  getInsurers,
+  turnInsurer,
+  uploadCard,
+  viewCard,
+} from '../controllers/hospital/insurance.controller.js';
+import {
   addMyBankAccount,
   chooseMyPlan,
   deleteMyBankAccount,
@@ -60,7 +72,7 @@ import pharmacyRoutes from './pharmacy.routes.js';
 const router = Router();
 
 router.use(requireAuth, requireHospital);
-for (const name of ['documentId', 'accountId', 'staffId', 'departmentId', 'doctorId', 'timeOffId', 'patientId', 'appointmentId', 'taxRuleId', 'serviceId', 'billId', 'allergyId', 'orderId', 'wardId', 'bedId']) {
+for (const name of ['documentId', 'accountId', 'staffId', 'departmentId', 'doctorId', 'timeOffId', 'patientId', 'appointmentId', 'taxRuleId', 'serviceId', 'billId', 'allergyId', 'orderId', 'wardId', 'bedId', 'insurerId', 'insuranceId']) {
   router.param(name, idParam);
 }
 
@@ -107,6 +119,19 @@ router.get('/patients', getPatients);
 router.post('/patients', addPatient);
 router.get('/patients/:patientId', getOnePatient);
 router.put('/patients/:patientId', editPatient);
+router.get('/patients/:patientId/insurance', getInsurance);
+router.post('/patients/:patientId/insurance', addPatientInsurance);
+router.put('/patients/:patientId/insurance/:insuranceId', editPatientInsurance);
+router.delete('/patients/:patientId/insurance/:insuranceId', deletePatientInsurance);
+router.post('/patients/:patientId/insurance/:insuranceId/card', receiveDocument, uploadCard);
+router.get('/patients/:patientId/insurance/:insuranceId/card', viewCard);
+
+// Insurers, set up by the admin
+router.use('/insurers', requirePermission('insurer:manage'));
+router.get('/insurers', getInsurers);
+router.post('/insurers', addInsurer);
+router.put('/insurers/:insurerId', editInsurer);
+router.patch('/insurers/:insurerId', turnInsurer);
 
 // Appointments
 const bookingDesk = requirePermission('appointment:book');

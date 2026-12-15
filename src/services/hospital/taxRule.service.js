@@ -1,7 +1,7 @@
 import { TaxScope } from '@prisma/client';
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
-import { readChoice, readFlag, readText } from '../../utils/readBody.js';
+import { readChoice, readFlag, readPercent, readText } from '../../utils/readBody.js';
 
 /**
  * The taxes a hospital adds to its bills. Its admin sets them; with no active
@@ -22,13 +22,7 @@ export async function listTaxRules(hospitalId, { activeOnly = false } = {}) {
   return rules.map(toTaxRule);
 }
 
-function readRate(raw) {
-  const rate = Number(raw);
-  if (raw === null || raw === '' || typeof raw === 'boolean' || !Number.isFinite(rate) || rate < 0 || rate > 100) {
-    throw ApiError.badRequest('The rate must be a percentage from 0 to 100');
-  }
-  return Math.round(rate * 100) / 100;
-}
+const readRate = (raw) => readPercent(raw, 'The rate');
 
 const readScope = (value) =>
   readChoice(value, Object.values(TaxScope), 'Choose what the tax applies to: everything, consultations or services');

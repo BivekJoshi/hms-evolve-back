@@ -6,11 +6,7 @@ import {
   publicBankAccountSelect,
   publicDocumentSelect,
 } from '../../lib/selects.js';
-import {
-  removeDocumentFile,
-  saveDocumentFile,
-  sniffDocument,
-} from '../../lib/documentFile.js';
+import { kybFiles, sniffDocument } from '../../lib/documentFile.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { EMAIL_PATTERN, isId } from '../../utils/readBody.js';
 import { toPlan } from '../platform/plan.service.js';
@@ -299,7 +295,7 @@ export async function addDocument(hospitalId, userId, { type, file }) {
   const detected = sniffDocument(file.buffer);
   if (!detected) throw ApiError.badRequest('Upload a PDF, JPG or PNG file');
 
-  const storageKey = await saveDocumentFile(hospitalId, file.buffer, detected.ext);
+  const storageKey = await kybFiles.save(hospitalId, file.buffer, detected.ext);
   return prisma.hospitalDocument.create({
     data: {
       hospitalId,
@@ -324,7 +320,7 @@ export async function deleteDocument(hospitalId, documentId) {
   if (!document) throw ApiError.notFound('Document not found');
 
   await prisma.hospitalDocument.delete({ where: { id: document.id } });
-  await removeDocumentFile(document.storageKey);
+  await kybFiles.remove(document.storageKey);
 }
 
 /**

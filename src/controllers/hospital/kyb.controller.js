@@ -1,4 +1,4 @@
-import { documentPath, safeDownloadName } from '../../lib/documentFile.js';
+import { kybFiles, sendPrivateFile } from '../../lib/documentFile.js';
 import {
   addBankAccount,
   addDocument,
@@ -52,15 +52,7 @@ export const deleteMyDocument = asyncHandler(async (req, res) => {
 });
 
 /** Stream a document back. Shared with the platform controller. */
-export function sendDocumentFile(res, document) {
-  res.sendFile(documentPath(document.storageKey), {
-    headers: {
-      'Content-Type': document.mimeType,
-      'Content-Disposition': `inline; filename="${safeDownloadName(document.fileName)}"`,
-      'Cache-Control': 'private, no-store',
-    },
-  });
-}
+export const sendDocumentFile = (res, document) => sendPrivateFile(res, kybFiles.pathOf(document.storageKey), document);
 
 export const viewMyDocument = asyncHandler(async (req, res) => {
   const document = await findDocumentFile(req.params.documentId, { hospitalId: req.hospital.id });

@@ -103,6 +103,8 @@ model Hospital {
   depositEntries DepositEntry[]
   wards          Ward[]
   admissions     Admission[]
+  insurers       Insurer[]
+  insurances     PatientInsurance[]
 
   @@index([planId])
   @@map("hospitals")
@@ -184,6 +186,8 @@ model User {
   bedsGiven        BedStay[]
   chargesAdded     AdmissionCharge[]   @relation("ChargeCreatedBy")
   chargesCancelled AdmissionCharge[]   @relation("ChargeCancelledBy")
+  insuranceAdded   PatientInsurance[]  @relation("InsuranceAddedBy")
+  insuranceRemoved PatientInsurance[]  @relation("InsuranceRemovedBy")
 
   @@index([hospitalId])
   @@map("users")
@@ -395,7 +399,7 @@ model Patient {
   createdAt          DateTime  @default(now()) @map("created_at")
   updatedAt          DateTime  @default(now()) @updatedAt @map("updated_at")
 
-  hospital      Hospital       @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  hospital      Hospital           @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
   appointments  Appointment[]
   bills         Bill[]
   consultations Consultation[]
@@ -405,6 +409,7 @@ model Patient {
   labOrders     LabOrder[]
   deposits      DepositEntry[]
   admissions    Admission[]
+  insurances    PatientInsurance[]
 
   @@unique([hospitalId, patientNo])
   @@index([hospitalId, phone])
@@ -1360,4 +1365,80 @@ model AdmissionCharge {
   @@index([dispenseId])
   @@index([labOrderId])
   @@map("admission_charges")
+}
+
+// -----------------------------------------------------------------------------
+// Insurance: who the hospital's insured patients are insured with, and on what
+// terms. Bills don't use it yet.
+// -----------------------------------------------------------------------------
+
+enum InsurerKind {
+  /// The government's Health Insurance Board.
+  GOVERNMENT
+  SOCIAL_SECURITY
+  PRIVATE
+}
+
+/// Who asks the insurer for the money.
+enum ClaimedBy {
+  /// The patient pays only their share; the hospital claims the rest.
+  HOSPITAL
+  /// The patient pays everything and claims it back.
+  PATIENT
+  /// It differs from one treatment to the next, so staff choose each time.
+  EITHER
+}
+
+model Insurer {
+  id             Int         @id @default(autoincrement())
+  hospitalId     Int         @map("hospital_id")
+  name           String      @db.VarChar(160)
+  kind           InsurerKind
+  claimedBy      ClaimedBy   @map("claimed_by")
+  /// The part patients usually pay themselves. Null when they always pay everything first.
+  patientPercent Decimal?    @map("patient_percent") @db.Decimal(5, 2)
+  phone          String?     @db.VarChar(50)
+  /// What the front desk must check, such as a referral slip.
+  note           String?     @db.VarChar(500)
+  isActive       Boolean     @default(true) @map("is_active")
+  createdAt      DateTime    @default(now()) @map("created_at")
+  updatedAt      DateTime    @default(now()) @updatedAt @map("updated_at")
+
+  hospital Hospital           @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  patients PatientInsurance[]
+
+  @@unique([hospitalId, name])
+  @@map("insurers")
+}
+
+/// A patient's cover with one insurer. Removing it only marks it, with who did.
+model PatientInsurance {
+  id             Int       @id @default(autoincrement())
+  hospitalId     Int       @map("hospital_id")
+  patientId      Int       @map("patient_id")
+  insurerId      Int       @map("insurer_id")
+  memberNo       String    @map("member_no") @db.VarChar(60)
+  validFrom      DateTime? @map("valid_from") @db.Date
+  /// The last day it counts. Null when the card doesn't say.
+  validUntil     DateTime? @map("valid_until") @db.Date
+  /// Only when this patient's share differs from the insurer's usual one.
+  patientPercent Decimal?  @map("patient_percent") @db.Decimal(5, 2)
+  /// The photo of the card, outside any public folder (lib/documentFile.js).
+  cardKey        String?   @map("card_key") @db.VarChar(255)
+  cardMimeType   String?   @map("card_mime_type") @db.VarChar(100)
+  addedById      Int       @map("added_by_id")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at")
+  removedById    Int?      @map("removed_by_id")
+  removedAt      DateTime? @map("removed_at")
+
+  hospital  Hospital @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  patient   Patient  @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  insurer   Insurer  @relation(fields: [insurerId], references: [id], onDelete: Restrict)
+  addedBy   User     @relation("InsuranceAddedBy", fields: [addedById], references: [id], onDelete: Restrict)
+  removedBy User?    @relation("InsuranceRemovedBy", fields: [removedById], references: [id], onDelete: Restrict)
+
+  @@index([patientId])
+  @@index([insurerId])
+  @@map("patient_insurances")
 }

@@ -67,6 +67,15 @@ export function readFlag(value, label) {
   return value;
 }
 
+/** A percentage from 0 to 100, with at most two decimals. */
+export function readPercent(raw, label) {
+  const value = Number(raw);
+  if (raw === null || raw === '' || typeof raw === 'boolean' || !Number.isFinite(value) || value < 0 || value > 100) {
+    throw ApiError.badRequest(`${label} must be a percentage from 0 to 100`);
+  }
+  return Math.round(value * 100) / 100;
+}
+
 /** An amount of money in rupees, to the paisa. */
 export function readPrice(raw, label, max = 10_000_000) {
   const value = Number(raw);
