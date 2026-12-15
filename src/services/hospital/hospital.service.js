@@ -2,6 +2,8 @@ import prisma from '../../lib/prisma.js';
 import { hospitalPlanSelect, publicHospitalSelect, sessionUserSelect } from '../../lib/selects.js';
 import { toPlan } from '../platform/plan.service.js';
 
+export const hasHospital = async () => (await prisma.hospital.count({ take: 1 })) > 0;
+
 /**
  * Self-signup: a hospital (PENDING_KYB), its empty KYB dossier and its first
  * ADMIN, in one transaction so there is never a hospital without an admin.

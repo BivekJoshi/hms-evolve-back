@@ -1,3 +1,4 @@
+import { env } from '../../config/env.js';
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { paginate } from '../../utils/pagination.js';
@@ -15,6 +16,7 @@ const demoSelect = {
 
 /** Asking again before anyone has answered changes nothing. */
 export async function requestDemo(body) {
+  if (env.singleHospital) throw ApiError.notFound('Demos are not given here');
   await prisma.demoRequest.createMany({ data: [{ email: readEmail(body) }], skipDuplicates: true });
 }
 

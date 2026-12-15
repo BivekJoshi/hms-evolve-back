@@ -1,6 +1,11 @@
 # Installing HMS Evolve
 
-For the person setting up the server. It works the same on an online server and on a computer in the hospital. Written for Ubuntu 24.04.
+For the person setting up the server. Written for Ubuntu 24.04.
+
+There are two kinds of installation, and the steps are the same except where marked:
+
+- **Shared:** one online server for many hospitals. Each registers itself and sees only its own records.
+- **Own server:** one hospital, online or on a computer in the building. Sign-up closes after that hospital, and there is no landing page.
 
 Caddy (the web server) answers browsers over https, shows the pages and passes `/api` to the app. The app and the database only talk to this machine.
 
@@ -37,14 +42,17 @@ Copy `.env.example` to `.env` in `HMS-Backend`, fill it in, then run `sudo chmod
 | Setting | Value |
 |---|---|
 | `NODE_ENV` | `production` |
+| `SINGLE_HOSPITAL` | `true` on a hospital's own server, `false` on the shared one |
 | `CLIENT_URL` | The site's full address, starting with `https://` |
 | `DATABASE_URL` | `postgresql://hms:PASSWORD@localhost:5432/hms?schema=public` |
 | `JWT_SECRET` | A new one: `openssl rand -base64 48` |
 | `UPLOAD_DIR` | `/var/lib/hms/uploads` |
 | `BACKUP_DIR` | `/mnt/backup/hms` |
-| `SMTP_…`, `MAIL_FROM` | Your email provider's settings. Without them, password reset links reach nobody |
+| `SMTP_…`, `MAIL_FROM` | Your email provider's settings. Without them, password reset links reach nobody. See the note below |
 | `BACKUP_ALERT_EMAIL` | Who should hear when a backup fails |
 | `SEED_SUPERADMIN_…` | The first platform admin, with a strong password |
+
+**Email on a hospital's own server.** Anyone who manages that computer can read this file, the email password included. Don't use the shared server's password there. Create a separate app password, or better a separate address, for each hospital. Then one can be switched off without stopping email for the others.
 
 ## 4. App
 
@@ -57,6 +65,8 @@ sudo -u hms npm run mail:check -- you@example.com
 
 cd /srv/hms/HMS-Frontend
 sudo -u hms npm ci
+# Own server only:
+echo 'VITE_SINGLE_HOSPITAL=true' | sudo -u hms tee .env.production.local
 sudo -u hms npm run build
 
 sudo cp /srv/hms/HMS-Backend/deploy/hms*.service /srv/hms/HMS-Backend/deploy/hms-backup.timer /etc/systemd/system/
@@ -83,9 +93,16 @@ sudo systemctl reload caddy
 
 **In the hospital:** remove the `#` before `tls internal` in the Caddyfile. Then, on every computer that will use the app, install this file from the server as a trusted root certificate: `/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt`. Until then the browser shows a warning.
 
-## 6. Check it
+## 6. First hospital
 
-Open the address, sign in, upload a document, and sign out. Then make a backup and practise restoring it, as below.
+1. Sign in as the platform admin, open **Plans** and add at least one. A hospital can't finish its verification without a plan.
+2. Sign out. Register the hospital at `/signup`, with its admin's email and a password.
+3. As the hospital's admin, fill in the verification, upload the documents, choose the plan and submit.
+4. Sign in as the platform admin again, open **Verifications** and approve it.
+
+Do this right after installing. On an own server, the first hospital to register is the only one.
+
+Then ask for a password reset to see that email arrives, make a backup, and practise restoring it, as below.
 
 ## Backups
 

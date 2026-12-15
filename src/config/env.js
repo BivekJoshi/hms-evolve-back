@@ -33,6 +33,8 @@ export const env = {
   // guessing passwords.
   host: process.env.HOST || (isProd ? '127.0.0.1' : undefined),
   clientUrl,
+  // A hospital's own server: sign-up closes after the first hospital, and nobody asks for demos.
+  singleHospital: process.env.SINGLE_HOSPITAL === 'true',
   // How many reverse proxies (nginx, a load balancer) sit in front of the app.
   // Wrong, and every visitor seems to come from the proxy's own address.
   trustProxyHops: Number(process.env.TRUST_PROXY_HOPS ?? (isProd ? 1 : 0)),

@@ -1,6 +1,8 @@
 import './env.js';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { env } from '../src/config/env.js';
+import prisma from '../src/lib/prisma.js';
 import { browser, newAdmin, newSuperAdmin, startApp, stopApp } from './helpers.js';
 
 before(startApp);
@@ -82,4 +84,19 @@ test('asking for a demo reaches the platform admin once, until it is answered', 
   assert.equal((await answer(rows[0].id, false)).status, 409);
   assert.equal((await answer(rows[1].id, 'yes')).status, 400);
   assert.equal((await answer(999999, true)).status, 404);
+});
+
+test("a hospital's own server takes one hospital, and no demo requests", async () => {
+  await prisma.hospital.deleteMany();
+  env.singleHospital = true;
+  try {
+    assert.equal((await newAdmin()).signup.status, 201);
+    const { signup } = await newAdmin();
+    assert.deepEqual([signup.status, signup.code], [403, 'SIGNUP_CLOSED']);
+    assert.equal(await prisma.hospital.count(), 1);
+    assert.equal((await browser().post('/demo-requests', { email: 'a@hospital.test' })).status, 404);
+  } finally {
+    env.singleHospital = false;
+  }
+  assert.equal((await newAdmin()).signup.status, 201);
 });

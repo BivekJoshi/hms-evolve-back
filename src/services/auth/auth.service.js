@@ -1,9 +1,10 @@
+import { env } from '../../config/env.js';
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { hashPassword, passwordMatches } from '../../utils/password.js';
 import { assertPasswordRules } from '../../utils/passwordRules.js';
 import { readEmail, readText } from '../../utils/readBody.js';
-import { registerHospital } from '../hospital/hospital.service.js';
+import { hasHospital, registerHospital } from '../hospital/hospital.service.js';
 import { sendPasswordChangedEmail } from './auth.emails.js';
 import { startSession } from './session.service.js';
 import { findUserByEmail, updateUser } from './user.service.js';
@@ -21,6 +22,9 @@ export async function signUp(body) {
   const email = readEmail(body);
   assertPasswordRules(body.password);
 
+  if (env.singleHospital && (await hasHospital())) {
+    throw ApiError.forbidden('This server belongs to a hospital that is already registered. Ask its admin for an account.', { code: 'SIGNUP_CLOSED' });
+  }
   if (await findUserByEmail(email)) throw ApiError.conflict('An account with this email already exists');
 
   const user = await registerHospital({
