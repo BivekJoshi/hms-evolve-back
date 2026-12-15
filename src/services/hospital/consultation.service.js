@@ -1,7 +1,7 @@
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { localDay, toDateColumn } from '../../utils/localTime.js';
-import { readDay, readText, readWholeNumber } from '../../utils/readBody.js';
+import { isId, readDay, readText, readWholeNumber } from '../../utils/readBody.js';
 import { assertArrived, findVisit, openVisit } from './visit.service.js';
 
 /**
@@ -21,15 +21,27 @@ function readMedicines(raw = []) {
   return raw.map((item, index) => {
     const medicine = item && typeof item === 'object' ? item : {};
     const part = (field, label, maxLength) => readText(medicine, field, `${label} of medicine ${index + 1}`, { maxLength });
+    const { medicineId, quantity } = medicine;
+    if (medicineId && !isId(medicineId)) throw ApiError.badRequest(`Choose medicine ${index + 1} from the list again`);
     return {
       position: index + 1,
+      medicineId: medicineId || null,
       name: readText(medicine, 'name', `The name of medicine ${index + 1}`, { maxLength: 200, required: true }),
       dose: part('dose', 'The dose', 100),
       frequency: part('frequency', 'How often to take', 100),
       duration: part('duration', 'The duration', 100),
       instructions: part('instructions', 'The instructions', 255),
+      quantity: quantity ? readWholeNumber(quantity, `The quantity of medicine ${index + 1}`, { min: 1, max: 10_000 }) : null,
     };
   });
+}
+
+/** Medicines picked from the list must be on this hospital's list. */
+async function assertListed(hospitalId, medicines) {
+  const ids = [...new Set(medicines.map((medicine) => medicine.medicineId).filter(Boolean))];
+  if (ids.length && (await prisma.medicine.count({ where: { hospitalId, id: { in: ids } } })) !== ids.length) {
+    throw ApiError.badRequest('A medicine on this prescription is no longer on the list. Choose it again.');
+  }
 }
 
 function readNotes(body) {
@@ -72,6 +84,7 @@ export async function saveConsultation(user, appointmentId, body) {
 
   const notes = readNotes(body);
   const medicines = readMedicines(body.medicines);
+  await assertListed(user.hospitalId, medicines);
   const version = readWholeNumber(body.version ?? 0, 'The version', { min: 0, max: 1_000_000 });
   const editor = readText(body, 'editor', 'The editor', { maxLength: 64 });
   const finish = body.finish === true;

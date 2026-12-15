@@ -9,24 +9,29 @@ export const toPaisa = (rupees) => Math.round(Number(rupees) * 100);
 export const toRupees = (paisa) => paisa / 100;
 
 /**
- * `lines`: `[{ kind, quantity, unitPrice }]`, `rules`: the active tax rules,
- * `discount` in rupees. Tax is added on top of the price, after the discount,
- * which is shared between the consultation and the services by their size. Each
- * rule is worked out on the price, never on another tax.
+ * `lines`: `[{ kind, quantity, unitPrice, taxIncluded }]`, `rules`: the active tax
+ * rules, `discount` in rupees. Tax is added on top of the price, after the
+ * discount, which is shared between the kinds of line by their size. A line with
+ * `taxIncluded` (a price printed on the pack) is never taxed. Each rule is worked
+ * out on the price, never on another tax.
  */
 export function calculateBill(lines, rules, discount = 0) {
   const amount = (line) => toPaisa(line.unitPrice) * line.quantity;
   const sum = (items) => items.reduce((total, item) => total + item, 0);
 
   const subtotal = sum(lines.map(amount));
-  const consultation = sum(lines.filter((line) => line.kind === 'CONSULTATION').map(amount));
   const off = toPaisa(discount);
-  const offConsultation = subtotal ? Math.round((off * consultation) / subtotal) : 0;
-  const taxable = {
-    ALL: subtotal - off,
-    CONSULTATION: consultation - offConsultation,
-    SERVICE: subtotal - consultation - (off - offConsultation),
-  };
+
+  const taxable = { ALL: 0 };
+  let before = 0;
+  for (const kind of ['CONSULTATION', 'SERVICE', 'MEDICINE']) {
+    const size = sum(lines.filter((line) => line.kind === kind && !line.taxIncluded).map(amount));
+    // Rounding the running total, not each share, makes the shares add up to the discount.
+    const share = (upTo) => (subtotal ? Math.round((off * upTo) / subtotal) : 0);
+    taxable[kind] = size - (share(before + size) - share(before));
+    taxable.ALL += taxable[kind];
+    before += size;
+  }
 
   const taxes = rules
     .filter((rule) => taxable[rule.appliesTo] > 0 && Number(rule.ratePercent) > 0)

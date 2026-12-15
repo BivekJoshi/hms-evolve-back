@@ -148,7 +148,7 @@ export const consultationSelect = {
   finishedAt: true,
   doctor: { select: { id: true, name: true } },
   medicines: {
-    select: { name: true, dose: true, frequency: true, duration: true, instructions: true },
+    select: { medicineId: true, name: true, dose: true, frequency: true, duration: true, instructions: true, quantity: true },
     orderBy: { position: 'asc' },
   },
   notes: {
@@ -171,10 +171,12 @@ export const billSelect = {
   method: true,
   reference: true,
   createdAt: true,
+  customerName: true,
   patient: { select: { id: true, patientNo: true, name: true, phone: true } },
+  dispense: { select: { id: true } },
   createdBy: { select: { name: true } },
   lines: {
-    select: { id: true, kind: true, description: true, quantity: true, unitPrice: true, amount: true },
+    select: { id: true, kind: true, description: true, quantity: true, unitPrice: true, amount: true, taxIncluded: true },
     orderBy: { id: 'asc' },
   },
   refund: { select: { amount: true, method: true, reason: true, createdAt: true, createdBy: { select: { name: true } } } },

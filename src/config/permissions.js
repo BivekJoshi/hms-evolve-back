@@ -24,11 +24,13 @@ const ROLE_PERMISSIONS = {
     'bill:view',
     'bill:refund',
     'billing:setup', // price list and tax rules
+    'medicine:view',
+    'medicine:manage', // the medicine list and its stock
   ],
   // A doctor sees only their own appointments (appointment.service.js), and so
   // only the medical records of patients who come to them. Nobody else reads
   // consultations: not the front desk, and not the hospital's admin.
-  DOCTOR: ['dashboard:view', 'appointment:view', 'appointment:complete', 'vitals:record', 'consultation:write'],
+  DOCTOR: ['dashboard:view', 'appointment:view', 'appointment:complete', 'vitals:record', 'consultation:write', 'medicine:view'],
   NURSE: ['dashboard:view', 'appointment:view', 'vitals:record'], // and allergies
   RECEPTIONIST: [
     'dashboard:view',
@@ -41,7 +43,9 @@ const ROLE_PERMISSIONS = {
     'bill:create',
     'bill:view',
   ],
-  PHARMACIST: ['dashboard:view'],
+  // Pharmacists see prescriptions, allergies and weight, not the doctor's notes
+  // (pharmacy.service.js).
+  PHARMACIST: ['dashboard:view', 'medicine:view', 'medicine:manage', 'pharmacy:dispense', 'bill:view'],
   LAB_TECHNICIAN: ['dashboard:view'],
   ACCOUNTANT: ['dashboard:view', 'bill:view', 'bill:refund'],
   STAFF: ['dashboard:view'],

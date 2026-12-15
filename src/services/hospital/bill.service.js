@@ -22,18 +22,28 @@ import { listTaxRules } from './taxRule.service.js';
 
 const MAX_ITEMS = 30;
 
-export function toBill({ lines, refund, createdBy, ...bill }) {
+/**
+ * A bill as this person may see it. Medicine names tell what someone is treated
+ * for, so outside the pharmacy those lines just say "Medicine".
+ */
+export function toBill(user, { lines, refund, createdBy, dispense, ...bill }) {
+  const seesMedicines = permissionsOf(user.role).includes('pharmacy:dispense');
   const money = (row, fields) => Object.fromEntries(fields.map((field) => [field, Number(row[field])]));
   return {
     ...bill,
     ...money(bill, ['subtotal', 'discount', 'taxTotal', 'total']),
     createdBy: createdBy.name,
-    lines: lines.map((line) => ({ ...line, ...money(line, ['unitPrice', 'amount']) })),
+    isPharmacy: Boolean(dispense),
+    lines: lines.map((line) => ({
+      ...line,
+      ...money(line, ['unitPrice', 'amount']),
+      description: line.kind === 'MEDICINE' && !seesMedicines ? 'Medicine' : line.description,
+    })),
     refund: refund && { ...refund, amount: Number(refund.amount), createdBy: refund.createdBy.name },
   };
 }
 
-const readMethod = (value) => readChoice(value, Object.values(PaymentMethod), 'Choose how it is paid');
+export const readMethod = (value) => readChoice(value, Object.values(PaymentMethod), 'Choose how it is paid');
 
 /** `[{ serviceId, quantity }]` as bill lines, at today's prices. */
 async function readServiceLines(hospitalId, items = []) {
@@ -50,12 +60,17 @@ async function readServiceLines(hospitalId, items = []) {
 
 /**
  * Check a payment and work out its bill. `consultation` is `{ doctorName, fee }`
- * when the fee is part of it. `payment` is what the desk sent:
+ * when the fee is part of it, `medicineLines` what the pharmacy gives out.
+ * `payment` is what the desk sent:
  * `{ services, discount, discountReason, method, reference, requestKey, expectedTotal }`.
+ * Taking it needs `permission`.
  */
-export async function prepareBill(user, { patientId, appointmentId = null, consultation, payment }) {
+export async function prepareBill(
+  user,
+  { patientId = null, customerName = null, appointmentId = null, consultation, medicineLines = [], payment, permission = 'bill:create' },
+) {
   const allowed = permissionsOf(user.role);
-  if (!allowed.includes('bill:create')) throw ApiError.forbidden('You do not have permission to take payments', { code: 'NOT_ALLOWED' });
+  if (!allowed.includes(permission)) throw ApiError.forbidden('You do not have permission to take payments', { code: 'NOT_ALLOWED' });
 
   const requestKey = readText(payment, 'requestKey', 'The payment key', { maxLength: 64, required: true });
   const method = readMethod(payment.method);
@@ -67,6 +82,7 @@ export async function prepareBill(user, { patientId, appointmentId = null, consu
   const lines = [
     ...(consultation ? [{ kind: 'CONSULTATION', description: `Consultation: ${consultation.doctorName}`, quantity: 1, unitPrice: consultation.fee }] : []),
     ...serviceLines,
+    ...medicineLines,
   ];
   if (!lines.length) throw ApiError.badRequest('Add at least one service to the bill');
 
@@ -90,6 +106,7 @@ export async function prepareBill(user, { patientId, appointmentId = null, consu
       ...sums,
       hospitalId: user.hospitalId,
       patientId,
+      customerName,
       appointmentId,
       discountReason: discount > 0 ? discountReason : null,
       method,
@@ -135,7 +152,7 @@ export async function findRepeated(user, payment) {
     where: { hospitalId_requestKey: { hospitalId: user.hospitalId, requestKey: requestKey.trim() } },
     select: billSelect,
   });
-  return bill && toBill(bill);
+  return bill && toBill(user, bill);
 }
 
 /** Run a write that issues a bill; if the same payment got in first, use what that one made. */
@@ -188,7 +205,7 @@ export async function getBill(user, id) {
   if (!bill) throw ApiError.notFound('Bill not found');
   const { kyb, ...seller } = hospital;
   return {
-    ...toBill(bill),
+    ...toBill(user, bill),
     seller: { ...seller, panVat: kyb?.panVat ?? null, address: [kyb?.street, kyb?.city].filter(Boolean).join(', ') || null },
   };
 }
@@ -210,6 +227,7 @@ export async function listBills(user, query) {
       ? {
           OR: [
             { patient: { name: { contains: search, mode: 'insensitive' } } },
+            { customerName: { contains: search, mode: 'insensitive' } },
             ...(isId(Number(search)) ? [{ billNo: Number(search) }] : []),
           ],
         }
@@ -227,7 +245,7 @@ export async function listBills(user, query) {
   ]);
   return {
     ...page,
-    rows: page.rows.map(toBill),
+    rows: page.rows.map((bill) => toBill(user, bill)),
     takings: day ? { collected: byMethod(collected, 'total'), refunded: byMethod(refunded, 'amount') } : null,
   };
 }
@@ -238,6 +256,8 @@ export async function refundBill(user, id, body) {
   const method = readMethod(body.method);
   const bill = await getBill(user, id);
   if (bill.refund) throw alreadyRefunded();
+  // Somebody has to say whether the medicines can go back on the shelf.
+  if (bill.isPharmacy) throw ApiError.conflict('This bill is for medicines. The pharmacist takes them back and refunds it.', { code: 'RETURN_TO_PHARMACY' });
 
   try {
     await prisma.$transaction(async (tx) => {
@@ -255,4 +275,4 @@ export async function refundBill(user, id, body) {
   return getBill(user, id);
 }
 
-const alreadyRefunded = () => ApiError.conflict('This bill has already been refunded.', { code: 'ALREADY_REFUNDED' });
+export const alreadyRefunded = () => ApiError.conflict('This bill has already been refunded.', { code: 'ALREADY_REFUNDED' });

@@ -37,9 +37,9 @@ export const requireAuth = asyncHandler(async (req, res, next) => {
 
 const notAllowed = () => ApiError.forbidden('You do not have permission to do this', { code: 'NOT_ALLOWED' });
 
-/** The caller's role must have this permission (config/permissions.js). Use after requireAuth. */
-export const requirePermission = (permission) => (req, res, next) =>
-  next(permissionsOf(req.user?.role).includes(permission) ? undefined : notAllowed());
+/** The caller's role must have this permission, or any of several (config/permissions.js). Use after requireAuth. */
+export const requirePermission = (...permissions) => (req, res, next) =>
+  next(permissionsOf(req.user?.role).some((held) => permissions.includes(held)) ? undefined : notAllowed());
 
 /** The caller must belong to a hospital (every role except SUPER_ADMIN). */
 export const requireHospital = (req, res, next) =>

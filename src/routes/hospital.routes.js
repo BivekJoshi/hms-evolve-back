@@ -48,6 +48,7 @@ import { requireAuth, requireHospital, requirePermission } from '../middleware/a
 import { idParam } from '../middleware/idParam.js';
 import { kybGate } from '../middleware/kybGate.js';
 import { receiveDocument } from '../middleware/upload.js';
+import pharmacyRoutes from './pharmacy.routes.js';
 
 /** Routes for a signed-in hospital account. Mounted at /api/hospital. */
 const router = Router();
@@ -133,11 +134,14 @@ router.post('/services', addService);
 router.patch('/services/:serviceId', editService);
 
 // Bills and refunds
-router.get('/billing-options', requirePermission('bill:create'), getBillingOptions);
+router.get('/billing-options', requirePermission('bill:create', 'pharmacy:dispense'), getBillingOptions);
 router.get('/bills', requirePermission('bill:view'), getBills);
 router.post('/bills', requirePermission('bill:create'), addBill);
 router.get('/bills/:billId', requirePermission('bill:view'), getOneBill);
 router.post('/bills/:billId/refund', requirePermission('bill:refund'), refund);
+
+// Pharmacy
+router.use('/pharmacy', pharmacyRoutes);
 
 // Tickets
 router.get('/tickets/:code', requirePermission('appointment:check-in'), getTicket);
