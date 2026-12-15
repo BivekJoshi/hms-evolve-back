@@ -2,8 +2,8 @@ import { insuranceCards, sniffDocument } from '../../lib/documentFile.js';
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { fromDateColumn, localDay, toDateColumn } from '../../utils/localTime.js';
-import { readDay, readId, readPercent, readText } from '../../utils/readBody.js';
-import { listInsurers, toInsurer } from './insurer.service.js';
+import { isId, readDay, readId, readPercent, readText } from '../../utils/readBody.js';
+import { insurerSelect, listInsurers, toInsurer } from './insurer.service.js';
 import { getPatient } from './patient.service.js';
 
 /**
@@ -21,7 +21,7 @@ const insuranceSelect = {
   cardKey: true,
   createdAt: true,
   addedBy: { select: { name: true } },
-  insurer: { select: { id: true, name: true, kind: true, claimedBy: true, patientPercent: true, phone: true, note: true, isActive: true } },
+  insurer: { select: insurerSelect },
 };
 
 /** Whether it can be used today. */
@@ -59,6 +59,24 @@ export async function openInsurance(hospitalId, patientId) {
     listInsurers(hospitalId, { activeOnly: true }),
   ]);
   return { patient, insurances: rows.map(toInsurance), insurers };
+}
+
+/**
+ * The discounts this patient's insurance gives today: `[{ id, insurer, memberNo,
+ * discountPercent }]`. The admin set them on the insurer, so anyone who takes
+ * payments may apply one.
+ */
+export async function insuranceDiscounts(hospitalId, patientId) {
+  if (!isId(patientId)) return [];
+  const rows = await prisma.patientInsurance.findMany({
+    where: { hospitalId, patientId, removedAt: null, insurer: { isActive: true, discountPercent: { gt: 0 } } },
+    select: insuranceSelect,
+    orderBy: { id: 'asc' },
+  });
+  return rows
+    .map(toInsurance)
+    .filter((insurance) => insurance.state === 'VALID')
+    .map(({ id, memberNo, insurer }) => ({ id, memberNo, insurer: insurer.name, discountPercent: insurer.discountPercent }));
 }
 
 function readTerms(body) {

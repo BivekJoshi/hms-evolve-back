@@ -8,6 +8,9 @@
 export const toPaisa = (rupees) => Math.round(Number(rupees) * 100);
 export const toRupees = (paisa) => paisa / 100;
 
+/** `percent` (two decimals at most) of an amount, to the paisa. */
+export const percentOf = (rupees, percent) => toRupees(Math.round((toPaisa(rupees) * Math.round(Number(percent) * 100)) / 10_000));
+
 /**
  * `lines`: `[{ kind, quantity, unitPrice, taxIncluded }]`, `rules`: the active tax
  * rules, `discount` in rupees. Tax is added on top of the price, after the

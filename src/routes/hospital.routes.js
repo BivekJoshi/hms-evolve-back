@@ -50,6 +50,7 @@ import {
 } from '../controllers/hospital/kyb.controller.js';
 import { cancelFromVisit, orderFromVisit } from '../controllers/hospital/labOrder.controller.js';
 import { addPatient, editPatient, getOnePatient, getPatients } from '../controllers/hospital/patient.controller.js';
+import { getBedReport, getDepositReport, getIncome, getMedicineReport } from '../controllers/hospital/report.controller.js';
 import { addStaff, editStaff, getStaff } from '../controllers/hospital/staff.controller.js';
 import {
   addConsultationNote,
@@ -192,6 +193,13 @@ router.patch('/beds/:bedId', wardSetup, editBed);
 router.use('/admissions', admissionRoutes);
 router.use('/pharmacy', pharmacyRoutes);
 router.use('/lab', labRoutes);
+
+// Reports
+router.use('/reports', requirePermission('report:view'));
+router.get('/reports/income', getIncome);
+router.get('/reports/deposits', getDepositReport);
+router.get('/reports/beds', getBedReport);
+router.get('/reports/medicines', getMedicineReport);
 
 // Tickets
 router.get('/tickets/:code', requirePermission('appointment:check-in'), getTicket);

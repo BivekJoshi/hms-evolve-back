@@ -29,6 +29,7 @@ const ROLE_PERMISSIONS = {
     'lab:tests', // the list of tests
     'lab:view',
     'lab:order',
+    'report:view',
     'insurer:manage', // a patient's own insurance needs patient:manage
     'ward:manage', // wards, beds and their prices
     'deposit:view', // paying in needs bill:create, giving back bill:refund
@@ -65,7 +66,7 @@ const ROLE_PERMISSIONS = {
   // (pharmacy.service.js).
   PHARMACIST: ['dashboard:view', 'medicine:view', 'medicine:manage', 'pharmacy:dispense', 'bill:view', 'admission:view'],
   LAB_TECHNICIAN: ['dashboard:view', 'lab:tests', 'lab:view', 'lab:work'],
-  ACCOUNTANT: ['dashboard:view', 'bill:view', 'bill:refund', 'deposit:view', 'admission:view', 'admission:account'],
+  ACCOUNTANT: ['dashboard:view', 'report:view', 'bill:view', 'bill:refund', 'deposit:view', 'admission:view', 'admission:account'],
   STAFF: ['dashboard:view'],
 };
 

@@ -5,7 +5,7 @@
  * Hospitals elsewhere would need a time zone per hospital, used here.
  */
 const OFFSET = '+05:45';
-const OFFSET_MINUTES = 5 * 60 + 45;
+export const OFFSET_MINUTES = 5 * 60 + 45;
 const MINUTE_MS = 60 * 1000;
 const DAY_MINUTES = 24 * 60;
 
@@ -25,6 +25,12 @@ export const atMinute = (day, minute) => new Date(Date.parse(`${day}T00:00:00${O
 
 /** A database filter for everything on that day. */
 export const onDay = (day) => ({ gte: atMinute(day, 0), lt: atMinute(day, DAY_MINUTES) });
+
+/** A database filter for everything from one day to another, both included. */
+export const betweenDays = (from, to) => ({ gte: atMinute(from, 0), lt: atMinute(to, DAY_MINUTES) });
+
+/** Days from one to another: 0 for the same day. */
+export const daysBetween = (from, to) => (Date.parse(to) - Date.parse(from)) / (DAY_MINUTES * MINUTE_MS);
 
 /** 0 = Sunday … 6 = Saturday. */
 export const weekdayOf = (day) => new Date(`${day}T00:00:00Z`).getUTCDay();

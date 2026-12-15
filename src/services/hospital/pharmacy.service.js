@@ -8,6 +8,7 @@ import { alreadyRefunded, getBill, issueBill, oncePerPayment, prepareBill, prepa
 import { depositColumns, toDeposit } from './deposit.service.js';
 import { fullName, medicineSelect, withAvailable } from './medicine.service.js';
 import { getPatient } from './patient.service.js';
+import { insuranceDiscounts } from './patientInsurance.service.js';
 import { addCharges, assertAccountOpen, assertAdmitted, cancelCharges, currentStaySelect, lockStay, whereNow } from './stayAccount.service.js';
 import { putBack, takeFromStock } from './stock.service.js';
 import { listTaxRules } from './taxRule.service.js';
@@ -136,13 +137,14 @@ async function findPrescription(user, consultationId) {
 /** Everything needed to fill it, stock, prices and taxes included, in one answer. */
 export async function openPrescription(user, consultationId) {
   const { patientId, doctor, ...prescription } = await findPrescription(user, consultationId);
-  const [lines, patient, weighed, allergies, more, taxRules] = await Promise.all([
+  const [lines, patient, weighed, allergies, more, taxRules, insurances] = await Promise.all([
     readLines(prisma, consultationId),
     getPatient(user.hospitalId, patientId),
     prisma.vitalSigns.findFirst({ where: { patientId, weight: { not: null } }, select: { weight: true, createdAt: true }, orderBy: { id: 'desc' } }),
     prisma.allergy.findMany({ where: { patientId, removedAt: null }, select: { id: true, substance: true, reaction: true }, orderBy: { id: 'asc' } }),
     prisma.patient.findUnique({ where: { id: patientId }, select: { allergiesCheckedAt: true, ...depositColumns, admissions: currentStaySelect } }),
     listTaxRules(user.hospitalId, { activeOnly: true }),
+    insuranceDiscounts(user.hospitalId, patientId),
   ]);
   const stocked = new Map((await withAvailable(lines.map((line) => line.medicine).filter(Boolean))).map((medicine) => [medicine.id, medicine]));
 
@@ -154,6 +156,7 @@ export async function openPrescription(user, consultationId) {
     allergies,
     allergiesChecked: allergies.length > 0 || Boolean(more.allergiesCheckedAt),
     deposit: toDeposit(more),
+    insurances,
     stay: whereNow(more.admissions),
     lines: lines.map((line) => ({ ...line, medicine: line.medicine && stocked.get(line.medicine.id) })),
     taxRules,

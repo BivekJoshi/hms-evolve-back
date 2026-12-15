@@ -2,7 +2,7 @@ import { permissionsOf } from '../../config/permissions.js';
 import prisma from '../../lib/prisma.js';
 import { billSelect } from '../../lib/selects.js';
 import { ApiError } from '../../utils/ApiError.js';
-import { calculateBill, toPaisa, toRupees } from '../../utils/billMath.js';
+import { calculateBill, percentOf, toPaisa, toRupees } from '../../utils/billMath.js';
 import { isDay, onDay } from '../../utils/localTime.js';
 import { paginate } from '../../utils/pagination.js';
 import { readMethod } from '../../utils/paymentMethod.js';
@@ -10,6 +10,7 @@ import { isId, readId, readPrice, readText, readWholeNumber } from '../../utils/
 import { findAppointment } from './appointment.service.js';
 import { lockDeposit, payFromDeposit, refundToDeposit, splitDeposit } from './deposit.service.js';
 import { getPatient } from './patient.service.js';
+import { insuranceDiscounts } from './patientInsurance.service.js';
 import { listServices } from './priceList.service.js';
 import { listTaxRules } from './taxRule.service.js';
 
@@ -83,18 +84,40 @@ async function readServiceLines(hospitalId, items = []) {
 }
 
 /**
+ * The discount on a bill with this subtotal. Either the one that comes with the
+ * patient's insurance, which the admin has set, or one an admin gives now.
+ */
+async function readDiscount(user, patientId, subtotal, payment) {
+  const discount = readPrice(payment.discount || 0, 'Discount');
+  if (payment.insuranceId) {
+    if (discount > 0) throw ApiError.badRequest('Give one discount: for the insurance, or another');
+    const insurance = (await insuranceDiscounts(user.hospitalId, patientId)).find((item) => item.id === payment.insuranceId);
+    if (!insurance) throw ApiError.conflict("This insurance doesn't give a discount any more.", { code: 'INSURANCE_CHANGED' });
+    return {
+      discount: percentOf(subtotal, insurance.discountPercent),
+      discountReason: `${insurance.insurer} ${insurance.discountPercent}%, member ${insurance.memberNo}`,
+      insuranceId: insurance.id,
+    };
+  }
+  const discountReason = readText(payment, 'discountReason', 'Reason for the discount', { maxLength: 255, required: discount > 0 });
+  if (discount > 0 && !permissionsOf(user.role).includes('bill:discount')) {
+    throw ApiError.forbidden('Only an admin can give a discount', { code: 'NOT_ALLOWED' });
+  }
+  return { discount, discountReason: discount > 0 ? discountReason : null, insuranceId: null };
+}
+
+/**
  * Check a payment and work out its bill. `consultation` is `{ doctorName, fee }`
  * when the fee is part of it, `otherLines` medicines given out, lab tests or a
  * hospital stay's account. `payment` is what the desk sent:
- * `{ services, discount, discountReason, fromDeposit, method, reference, requestKey, expectedTotal }`.
+ * `{ services, discount, discountReason, insuranceId, fromDeposit, method, reference, requestKey, expectedTotal }`.
  * Taking it needs `permission`.
  */
 export async function prepareBill(
   user,
   { patientId = null, customerName = null, appointmentId = null, admissionId = null, consultation, otherLines = [], payment, permission = 'bill:create' },
 ) {
-  const allowed = permissionsOf(user.role);
-  if (!allowed.includes(permission)) throw ApiError.forbidden('You do not have permission to take payments', { code: 'NOT_ALLOWED' });
+  if (!permissionsOf(user.role).includes(permission)) throw ApiError.forbidden('You do not have permission to take payments', { code: 'NOT_ALLOWED' });
 
   const requestKey = readText(payment, 'requestKey', 'The payment key', { maxLength: 64, required: true });
   const [serviceLines, rules] = await Promise.all([
@@ -108,12 +131,7 @@ export async function prepareBill(
   ];
   if (!lines.length) throw ApiError.badRequest('Add at least one service to the bill');
 
-  const discount = readPrice(payment.discount || 0, 'Discount');
-  const discountReason = readText(payment, 'discountReason', 'Reason for the discount', { maxLength: 255, required: discount > 0 });
-  if (discount > 0 && !allowed.includes('bill:discount')) {
-    throw ApiError.forbidden('Only an admin can give a discount', { code: 'NOT_ALLOWED' });
-  }
-
+  const { discount, ...discountDetails } = await readDiscount(user, patientId, calculateBill(lines, []).subtotal, payment);
   const { medicineTotal, ...sums } = calculateBill(lines, rules, discount);
   if (discount > sums.subtotal) throw ApiError.badRequest('The discount is more than the bill');
   if (sums.total > 99_999_999) throw ApiError.badRequest('This bill is too large');
@@ -142,7 +160,7 @@ export async function prepareBill(
       customerName,
       appointmentId,
       admissionId,
-      discountReason: discount > 0 ? discountReason : null,
+      ...discountDetails,
       method,
       reference,
       requestKey,
@@ -269,8 +287,8 @@ function byMethod(sums) {
   return totals;
 }
 
-/** What was taken and given back on a day, by payment method, for closing the till. Deposits paid in and out are part of it. */
-async function dayTakings(hospitalId, createdAt) {
+/** What was taken and given back in a period, by payment method, for closing the till. Deposits paid in and out are part of it. */
+export async function readTakings(hospitalId, createdAt) {
   const grouped = { by: ['method'], where: { hospitalId, createdAt } };
   const [bills, refunds, deposits] = await Promise.all([
     prisma.bill.groupBy({ ...grouped, _sum: { total: true, fromDeposit: true } }),
@@ -315,7 +333,7 @@ export async function listBills(user, query) {
       count: () => prisma.bill.count({ where }),
       find: (range) => prisma.bill.findMany({ where, ...range, select: billSelect, orderBy: { id: 'desc' } }),
     }),
-    day ? dayTakings(user.hospitalId, day) : null,
+    day ? readTakings(user.hospitalId, day) : null,
   ]);
   return {
     ...page,

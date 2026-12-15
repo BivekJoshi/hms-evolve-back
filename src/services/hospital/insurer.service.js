@@ -9,18 +9,23 @@ import { readChoice, readFlag, readPercent, readText } from '../../utils/readBod
  * so it isn't paged.
  */
 
-const insurerSelect = {
+export const insurerSelect = {
   id: true,
   name: true,
   kind: true,
   claimedBy: true,
   patientPercent: true,
+  discountPercent: true,
   phone: true,
   note: true,
   isActive: true,
 };
 
-export const toInsurer = (insurer) => ({ ...insurer, patientPercent: insurer.patientPercent && Number(insurer.patientPercent) });
+export const toInsurer = (insurer) => ({
+  ...insurer,
+  patientPercent: insurer.patientPercent && Number(insurer.patientPercent),
+  discountPercent: Number(insurer.discountPercent),
+});
 
 export async function listInsurers(hospitalId, { activeOnly = false } = {}) {
   const insurers = await prisma.insurer.findMany({
@@ -48,6 +53,7 @@ async function readInsurer(hospitalId, body, exceptId) {
     kind: readChoice(body.kind, Object.values(InsurerKind), 'Choose what kind of insurance it is'),
     claimedBy,
     patientPercent: claimedBy === 'PATIENT' ? null : readPercent(body.patientPercent, "The patient's share"),
+    discountPercent: readPercent(body.discountPercent || 0, 'The discount'),
     phone: readText(body, 'phone', 'Phone number', { maxLength: 50 }),
     note: readText(body, 'note', 'The note', { maxLength: 500 }),
     name: await readName(hospitalId, body, exceptId),

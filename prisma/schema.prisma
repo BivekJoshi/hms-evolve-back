@@ -574,6 +574,8 @@ model Bill {
   subtotal       Decimal       @db.Decimal(12, 2)
   discount       Decimal       @default(0) @db.Decimal(12, 2)
   discountReason String?       @map("discount_reason") @db.VarChar(255)
+  /// The patient's insurance the discount was given for.
+  insuranceId    Int?          @map("insurance_id")
   /// `[{ name, ratePercent, amount }]`
   taxes          Json          @default("[]")
   taxTotal       Decimal       @default(0) @map("tax_total") @db.Decimal(12, 2)
@@ -590,17 +592,18 @@ model Bill {
   createdById    Int           @map("created_by_id")
   createdAt      DateTime      @default(now()) @map("created_at")
 
-  hospital    Hospital       @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
-  patient     Patient?       @relation(fields: [patientId], references: [id], onDelete: Restrict)
-  appointment Appointment?   @relation("AppointmentBills", fields: [appointmentId], references: [id], onDelete: Restrict)
-  createdBy   User           @relation(fields: [createdById], references: [id], onDelete: Restrict)
-  admission   Admission?     @relation("AdmissionBills", fields: [admissionId], references: [id], onDelete: Restrict)
-  paidFor     Appointment?   @relation("AppointmentPayment")
-  paidStay    Admission?     @relation("AdmissionPayment")
+  hospital    Hospital          @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  patient     Patient?          @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  appointment Appointment?      @relation("AppointmentBills", fields: [appointmentId], references: [id], onDelete: Restrict)
+  createdBy   User              @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  admission   Admission?        @relation("AdmissionBills", fields: [admissionId], references: [id], onDelete: Restrict)
+  paidFor     Appointment?      @relation("AppointmentPayment")
+  paidStay    Admission?        @relation("AdmissionPayment")
   lines       BillLine[]
   refund      Refund?
   dispense    Dispense?
   labOrder    LabOrder?
+  insurance   PatientInsurance? @relation(fields: [insuranceId], references: [id], onDelete: Restrict)
   deposits    DepositEntry[]
 
   @@unique([hospitalId, billNo])
@@ -608,6 +611,7 @@ model Bill {
   @@index([hospitalId, createdAt])
   @@index([patientId])
   @@index([appointmentId])
+  @@index([insuranceId])
   @@index([admissionId])
   @@map("bills")
 }
@@ -1369,7 +1373,8 @@ model AdmissionCharge {
 
 // -----------------------------------------------------------------------------
 // Insurance: who the hospital's insured patients are insured with, and on what
-// terms. Bills don't use it yet.
+// terms. Claims are not made here yet: until then an insured patient gets the
+// insurer's discount.
 // -----------------------------------------------------------------------------
 
 enum InsurerKind {
@@ -1390,19 +1395,21 @@ enum ClaimedBy {
 }
 
 model Insurer {
-  id             Int         @id @default(autoincrement())
-  hospitalId     Int         @map("hospital_id")
-  name           String      @db.VarChar(160)
-  kind           InsurerKind
-  claimedBy      ClaimedBy   @map("claimed_by")
+  id              Int         @id @default(autoincrement())
+  hospitalId      Int         @map("hospital_id")
+  name            String      @db.VarChar(160)
+  kind            InsurerKind
+  claimedBy       ClaimedBy   @map("claimed_by")
   /// The part patients usually pay themselves. Null when they always pay everything first.
-  patientPercent Decimal?    @map("patient_percent") @db.Decimal(5, 2)
-  phone          String?     @db.VarChar(50)
+  patientPercent  Decimal?    @map("patient_percent") @db.Decimal(5, 2)
+  phone           String?     @db.VarChar(50)
+  /// Taken off the bills of patients who have this insurer. 0 = none.
+  discountPercent Decimal     @default(0) @map("discount_percent") @db.Decimal(5, 2)
   /// What the front desk must check, such as a referral slip.
-  note           String?     @db.VarChar(500)
-  isActive       Boolean     @default(true) @map("is_active")
-  createdAt      DateTime    @default(now()) @map("created_at")
-  updatedAt      DateTime    @default(now()) @updatedAt @map("updated_at")
+  note            String?     @db.VarChar(500)
+  isActive        Boolean     @default(true) @map("is_active")
+  createdAt       DateTime    @default(now()) @map("created_at")
+  updatedAt       DateTime    @default(now()) @updatedAt @map("updated_at")
 
   hospital Hospital           @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
   patients PatientInsurance[]
@@ -1437,6 +1444,7 @@ model PatientInsurance {
   insurer   Insurer  @relation(fields: [insurerId], references: [id], onDelete: Restrict)
   addedBy   User     @relation("InsuranceAddedBy", fields: [addedById], references: [id], onDelete: Restrict)
   removedBy User?    @relation("InsuranceRemovedBy", fields: [removedById], references: [id], onDelete: Restrict)
+  bills     Bill[]
 
   @@index([patientId])
   @@index([insurerId])

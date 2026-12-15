@@ -116,3 +116,34 @@ test('the photo of the card: checked, replaced, and kept private', async () => {
   const someone = await newPatient(desk); // the card belongs to one patient, not to whoever is in the address
   assert.equal((await desk.get(`/hospital/patients/${someone.id}/insurance/${id}/card`)).status, 404);
 });
+
+test("an insured patient gets the insurer's discount, applied by the front desk", async () => {
+  const { admin, desk, board, patient, path, add } = await newInsured();
+  const { service } = await admin.post('/hospital/services', { name: 'X-ray', price: 333.33 });
+  await admin.post('/hospital/tax-rules', { name: 'VAT', ratePercent: 13, appliesTo: 'ALL' });
+  const { id } = (await add()).insurances[0];
+  const options = async () => (await desk.get(`/hospital/billing-options?patientId=${patient.id}`)).insurances;
+  assert.deepEqual(await options(), []); // nothing until the admin sets one
+  for (const bad of [101, -1, 'x']) assert.equal((await admin.put(`/hospital/insurers/${board.id}`, { ...BOARD, discountPercent: bad })).status, 400);
+  await admin.put(`/hospital/insurers/${board.id}`, { ...BOARD, discountPercent: 12.5 });
+  assert.deepEqual(await options(), [{ id, memberNo: '123456789', insurer: BOARD.name, discountPercent: 12.5 }]);
+
+  let keys = 0;
+  const pay = (body, who = desk) =>
+    who.post('/hospital/bills', { patientId: patient.id, services: [{ serviceId: service.id, quantity: 3 }], method: 'CASH', requestKey: `ins-${patient.id}-${++keys}`, insuranceId: id, ...body });
+  // 999.99 less 12.5% is 875; with 13% tax 988.75.
+  assert.equal((await pay({ expectedTotal: 1129.99 })).code, 'TOTAL_CHANGED');
+  const { status, bill } = await pay({ expectedTotal: 988.74 });
+  assert.deepEqual([status, bill.discount, bill.total, bill.discountReason], [201, 125, 988.74, 'Health Insurance Board 12.5%, member 123456789']);
+
+  // Only their own insurance, only while it counts, and not on top of another discount.
+  assert.equal((await pay({ expectedTotal: 900, discount: 10, discountReason: 'x' }, admin)).status, 400);
+  assert.equal((await pay({ insuranceId: null, discount: 10, discountReason: 'x', expectedTotal: 1 })).status, 403);
+  const other = await newPatient(desk);
+  assert.equal((await pay({ patientId: other.id, expectedTotal: 988.74 })).code, 'INSURANCE_CHANGED');
+  await admin.patch(`/hospital/insurers/${board.id}`, { isActive: false });
+  assert.equal((await pay({ expectedTotal: 988.74 })).code, 'INSURANCE_CHANGED');
+  await admin.patch(`/hospital/insurers/${board.id}`, { isActive: true });
+  await desk.delete(`${path}/${id}`);
+  assert.equal((await pay({ expectedTotal: 988.74 })).code, 'INSURANCE_CHANGED');
+});
