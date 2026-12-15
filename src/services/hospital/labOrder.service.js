@@ -7,14 +7,15 @@ import { rangeFor } from '../../utils/labRange.js';
 import { fromDateColumn } from '../../utils/localTime.js';
 import { paginate } from '../../utils/pagination.js';
 import { isId, readId, readText } from '../../utils/readBody.js';
-import { getBill, issueBill, oncePerPayment, prepareBill } from './bill.service.js';
+import { getBill, issueBill, oncePerPayment, prepareBill, startBill } from './bill.service.js';
 import { partSelect } from './labTest.service.js';
 import { getPatient } from './patient.service.js';
+import { addCharges, assertAccountOpen, assertAdmitted, cancelCharges, currentStaySelect, lockStay, whereNow } from './stayAccount.service.js';
 
 /**
  * Lab orders: made by a doctor during a visit, or by the front desk for someone
- * who came only for tests; paid before a sample is taken. Samples and results are
- * labWork.service.js.
+ * who came only for tests; paid before a sample is taken, or for an admitted
+ * patient put on the stay's account. Samples and results are labWork.service.js.
  *
  * What each person sees of an order is decided in one place, toOrder():
  *   'lab'     tests, ranges and results: the laboratory, and the doctor
@@ -29,6 +30,7 @@ const OPEN = ['UNPAID', 'WAITING', 'SAMPLED'];
 export const orderSelect = {
   id: true,
   appointmentId: true,
+  admissionId: true,
   isUrgent: true,
   note: true,
   status: true,
@@ -36,8 +38,8 @@ export const orderSelect = {
   createdAt: true,
   doneAt: true,
   orderedById: true,
-  patient: { select: { id: true, patientNo: true, name: true, gender: true, phone: true, dateOfBirth: true } },
-  orderedBy: { select: { name: true } },
+  patient: { select: { id: true, patientNo: true, name: true, gender: true, phone: true, dateOfBirth: true, admissions: currentStaySelect } },
+  orderedBy: { select: { name: true, role: true } },
   paidBill: { select: { id: true, billNo: true, total: true } },
   hospital: { select: { name: true, phone: true, kyb: { select: { street: true, city: true } }, taxRules: { where: { isActive: true }, select: { name: true, ratePercent: true, appliesTo: true } } } },
   samples: {
@@ -86,11 +88,13 @@ const toReport = ({ enteredBy, results, ...report }) => ({
 });
 
 /** An order as far as `view` allows; see the top of this file. */
-export function toOrder({ hospital, orderedBy, paidBill, tests, samples, note, patient, orderedById, ...order }, view) {
+export function toOrder({ hospital, orderedBy, paidBill, tests, samples, note, patient: { admissions, ...patient }, orderedById, ...order }, view) {
   const person = { ...patient, dateOfBirth: fromDateColumn(patient.dateOfBirth) };
   const base = {
     ...order,
     patient: person,
+    // Which bed to go to for the sample, and whose account it can go on.
+    stay: whereNow(admissions),
     orderedBy: orderedBy.name,
     paidBill: paidBill && { ...paidBill, total: Number(paidBill.total) },
     testCount: tests.length,
@@ -131,7 +135,7 @@ export function toOrder({ hospital, orderedBy, paidBill, tests, samples, note, p
 
 function viewOf(user, order) {
   if (permissionsOf(user.role).includes('lab:work')) return 'lab';
-  return order.appointmentId === null ? 'names' : 'amounts';
+  return permissionsOf(order.orderedBy.role).includes('consultation:write') ? 'amounts' : 'names';
 }
 
 export async function getLabOrder(user, id) {
@@ -188,8 +192,11 @@ export async function listLabOrders(user, query) {
 // Ordering, paying, cancelling
 // -----------------------------------------------------------------------------
 
-/** Order tests for a patient. One that is already on its way for them is refused, not done twice. */
-export async function createLabOrder(user, { patientId, appointmentId = null }, body) {
+/**
+ * Order tests for a patient. One that is already on its way for them is refused,
+ * not done twice. With `admissionId` they go on that stay's account, unpaid.
+ */
+export async function createLabOrder(user, { patientId, appointmentId = null, admissionId = null }, body) {
   const ids = [...new Set(Array.isArray(body.testIds) ? body.testIds : [])];
   if (!ids.length || !ids.every(isId)) throw ApiError.badRequest('Choose at least one test');
   if (ids.length > MAX_TESTS) throw ApiError.badRequest(`Order at most ${MAX_TESTS} tests at once`);
@@ -200,25 +207,29 @@ export async function createLabOrder(user, { patientId, appointmentId = null }, 
   const isFree = tests.every((test) => Number(test.price) === 0);
 
   const order = await prisma.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT id FROM patients WHERE id = ${patientId} FOR UPDATE`; // two clicks, or two people, take turns
+    await tx.$queryRaw`SELECT id FROM patients WHERE id = ${patientId} FOR NO KEY UPDATE`; // two clicks, or two people, take turns
+    if (admissionId) assertAdmitted(await lockStay(tx, user, admissionId));
     const pending = await tx.labOrderTest.findFirst({
       where: { testId: { in: ids }, order: { patientId, status: { in: OPEN } }, reports: { none: {} } },
       select: { name: true },
     });
     if (pending) throw ApiError.conflict(`${pending.name} is already ordered for this patient.`, { code: 'ALREADY_ORDERED' });
-    return tx.labOrder.create({
+    const created = await tx.labOrder.create({
       data: {
         hospitalId: user.hospitalId,
         patientId,
         appointmentId,
+        admissionId,
         orderedById: user.id,
         isUrgent: body.isUrgent === true,
         note,
-        status: isFree ? 'WAITING' : 'UNPAID',
+        status: isFree || admissionId ? 'WAITING' : 'UNPAID',
         tests: { create: tests.map(({ id, name, sample, price }) => ({ testId: id, name, sample, price })) },
       },
       select: { id: true },
     });
+    if (admissionId) await addCharges(tx, user, admissionId, linesOf(tests), { labOrderId: created.id });
+    return created;
   });
   return order.id;
 }
@@ -244,6 +255,7 @@ export async function payLabOrder(user, id, payment) {
         payment,
       });
       const billId = await prisma.$transaction(async (tx) => {
+        await startBill(tx, prepared);
         const [now] = await tx.$queryRaw`SELECT status FROM lab_orders WHERE id = ${id} FOR UPDATE`;
         if (now.status !== 'UNPAID') throw notPayable(now);
         const newId = await issueBill(tx, prepared);
@@ -256,6 +268,22 @@ export async function payLabOrder(user, id, payment) {
   return { bill, order: await getLabOrder(user, id) };
 }
 
+/** Tests ordered before the patient was admitted: pay for them with the stay instead. */
+export async function putOnStay(user, id) {
+  const order = await prisma.labOrder.findFirst({ where: { id, hospitalId: user.hospitalId }, select: orderSelect });
+  if (!order) throw ApiError.notFound('Lab order not found');
+  const stay = whereNow(order.patient.admissions);
+  if (!stay) throw ApiError.conflict('This patient is not admitted, so the tests are paid for now.', { code: 'NOT_ADMITTED' });
+  await prisma.$transaction(async (tx) => {
+    assertAdmitted(await lockStay(tx, user, stay.id));
+    const [now] = await tx.$queryRaw`SELECT status FROM lab_orders WHERE id = ${id} FOR UPDATE`;
+    if (now.status !== 'UNPAID') throw notPayable(now);
+    await tx.labOrder.update({ where: { id }, data: { admissionId: stay.id, status: 'WAITING' } });
+    await addCharges(tx, user, stay.id, linesOf(order.tests), { labOrderId: id });
+  });
+  return getLabOrder(user, id);
+}
+
 const notPayable = ({ status }) =>
   ApiError.conflict(status === 'CANCELLED' ? 'This order was cancelled.' : 'These tests have already been paid for.', { code: 'NOT_PAYABLE' });
 
@@ -263,17 +291,22 @@ const notPayable = ({ status }) =>
 export async function cancelLabOrder(user, id, body) {
   const cancelReason = readText(body, 'reason', 'Reason', { maxLength: 255 });
   const own = permissionsOf(user.role).includes('consultation:write') ? { orderedById: user.id } : {};
+  const where = { id, hospitalId: user.hospitalId, ...own };
+  const found = await prisma.labOrder.findFirst({ where, select: { admissionId: true } });
+  if (!found) throw ApiError.notFound('Lab order not found');
   await prisma.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT id FROM lab_orders WHERE id = ${id} AND hospital_id = ${user.hospitalId} FOR UPDATE`;
+    if (found.admissionId) assertAccountOpen(await lockStay(tx, user, found.admissionId));
+    await tx.$queryRaw`SELECT id FROM lab_orders WHERE id = ${id} FOR UPDATE`;
     const order = await tx.labOrder.findFirst({
-      where: { id, hospitalId: user.hospitalId, ...own },
-      select: { status: true, samples: { where: { rejectedAt: null }, select: { id: true } }, tests: { select: { reports: { select: { id: true } } } } },
+      where,
+      select: { status: true, admissionId: true, samples: { where: { rejectedAt: null }, select: { id: true } }, tests: { select: { reports: { select: { id: true } } } } },
     });
-    if (!order) throw ApiError.notFound('Lab order not found');
+    if (order.admissionId !== found.admissionId) throw ApiError.conflict('This order has just changed. Try again.', { code: 'CHANGED' });
     if (order.status === 'CANCELLED') throw ApiError.conflict('This order is already cancelled.', { code: 'CANCELLED' });
     if (order.samples.length || order.tests.some((test) => test.reports.length)) {
       throw ApiError.conflict('The lab has already started on this order.', { code: 'LAB_WORKING' });
     }
     await tx.labOrder.update({ where: { id }, data: { status: 'CANCELLED', cancelReason } });
+    await cancelCharges(tx, user, { labOrderId: id }, cancelReason);
   });
 }

@@ -1,15 +1,17 @@
 import { createBill, getBill, listBills, refundBill } from '../../services/hospital/bill.service.js';
+import { readDepositOf } from '../../services/hospital/deposit.service.js';
 import { listServices } from '../../services/hospital/priceList.service.js';
 import { listTaxRules } from '../../services/hospital/taxRule.service.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 
-/** GET /billing-options — what the payment form needs: services on offer and taxes in force. */
+/** GET /billing-options?patientId= — what the payment form needs: services on offer, taxes in force, and what the patient has paid in advance. */
 export const getBillingOptions = asyncHandler(async (req, res) => {
-  const [services, taxRules] = await Promise.all([
+  const [services, taxRules, deposit] = await Promise.all([
     listServices(req.hospital.id, { activeOnly: true }),
     listTaxRules(req.hospital.id, { activeOnly: true }),
+    readDepositOf(req.hospital.id, Number(req.query.patientId)),
   ]);
-  res.status(200).json({ success: true, services, taxRules });
+  res.status(200).json({ success: true, services, taxRules, deposit });
 });
 
 /** GET /bills?day=&search=&page= */

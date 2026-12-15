@@ -26,14 +26,8 @@ function readDecimal(raw, label, { min, max }) {
   return value;
 }
 
-/** Take a set of readings. A wrong one is corrected by taking another; both stay on record. */
-export async function recordVitals(user, appointmentId, body) {
-  const appointment = await findVisit(user, appointmentId);
-  if (appointment.status !== 'CHECKED_IN') {
-    assertArrived(appointment);
-    throw ApiError.conflict('This visit is finished.', { code: 'VISIT_FINISHED' });
-  }
-
+/** One set of readings, checked. */
+export function readReadings(body) {
   const readings = {};
   for (const [field, [label, limits]] of Object.entries(WHOLE)) {
     if (!isBlank(body[field])) readings[field] = readWholeNumber(body[field], label, limits);
@@ -46,7 +40,17 @@ export async function recordVitals(user, appointmentId, body) {
   if (readings.systolic && readings.diastolic >= readings.systolic) {
     throw ApiError.badRequest('The upper blood pressure must be higher than the lower one');
   }
+  return readings;
+}
 
+/** Take a set of readings. A wrong one is corrected by taking another; both stay on record. */
+export async function recordVitals(user, appointmentId, body) {
+  const appointment = await findVisit(user, appointmentId);
+  if (appointment.status !== 'CHECKED_IN') {
+    assertArrived(appointment);
+    throw ApiError.conflict('This visit is finished.', { code: 'VISIT_FINISHED' });
+  }
+  const readings = readReadings(body);
   await prisma.vitalSigns.create({
     data: { ...readings, hospitalId: user.hospitalId, patientId: appointment.patient.id, appointmentId, recordedById: user.id },
   });
@@ -54,11 +58,9 @@ export async function recordVitals(user, appointmentId, body) {
 }
 
 /** Note an allergy, or with `{ none: true }` that the patient was asked and has none. */
-export async function addAllergy(user, appointmentId, body) {
-  const { patient, ...appointment } = await findVisit(user, appointmentId);
-  assertArrived(appointment);
+export async function noteAllergy(user, patientId, body) {
   const known = await prisma.allergy.findMany({
-    where: { patientId: patient.id, removedAt: null },
+    where: { patientId, removedAt: null },
     select: { substance: true },
   });
 
@@ -70,10 +72,9 @@ export async function addAllergy(user, appointmentId, body) {
     if (known.some((allergy) => allergy.substance.toLowerCase() === substance.toLowerCase())) {
       throw ApiError.conflict(`${substance} is already on record`);
     }
-    await prisma.allergy.create({ data: { hospitalId: user.hospitalId, patientId: patient.id, substance, reaction, addedById: user.id } });
+    await prisma.allergy.create({ data: { hospitalId: user.hospitalId, patientId, substance, reaction, addedById: user.id } });
   }
-  await prisma.patient.update({ where: { id: patient.id }, data: { allergiesCheckedAt: new Date() } });
-  return openVisit(user, appointmentId);
+  await prisma.patient.update({ where: { id: patientId }, data: { allergiesCheckedAt: new Date() } });
 }
 
 /**
@@ -81,16 +82,26 @@ export async function addAllergy(user, appointmentId, body) {
  * the last one, allergies count as not asked: removing a mistake doesn't prove
  * there are none.
  */
-export async function removeAllergy(user, appointmentId, allergyId) {
-  const { patient, ...appointment } = await findVisit(user, appointmentId);
-  assertArrived(appointment);
+export async function dropAllergy(user, patientId, allergyId) {
   const { count } = await prisma.allergy.updateMany({
-    where: { id: allergyId, patientId: patient.id, removedAt: null },
+    where: { id: allergyId, patientId, removedAt: null },
     data: { removedAt: new Date(), removedById: user.id },
   });
   if (!count) throw ApiError.notFound('Allergy not found');
-  if (!(await prisma.allergy.count({ where: { patientId: patient.id, removedAt: null } }))) {
-    await prisma.patient.update({ where: { id: patient.id }, data: { allergiesCheckedAt: null } });
+  if (!(await prisma.allergy.count({ where: { patientId, removedAt: null } }))) {
+    await prisma.patient.update({ where: { id: patientId }, data: { allergiesCheckedAt: null } });
   }
+}
+
+/** The same two during a visit. */
+async function duringVisit(user, appointmentId, change) {
+  const { patient, ...appointment } = await findVisit(user, appointmentId);
+  assertArrived(appointment);
+  await change(patient.id);
   return openVisit(user, appointmentId);
 }
+
+export const addAllergy = (user, appointmentId, body) => duringVisit(user, appointmentId, (patientId) => noteAllergy(user, patientId, body));
+
+export const removeAllergy = (user, appointmentId, allergyId) =>
+  duringVisit(user, appointmentId, (patientId) => dropAllergy(user, patientId, allergyId));

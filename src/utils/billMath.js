@@ -14,6 +14,9 @@ export const toRupees = (paisa) => paisa / 100;
  * discount, which is shared between the kinds of line by their size. A line with
  * `taxIncluded` (a price printed on the pack) is never taxed. Each rule is worked
  * out on the price, never on another tax.
+ *
+ * `medicineTotal` is the medicines' part of the total, which is as much as a
+ * deposit for medicines may pay.
  */
 export function calculateBill(lines, rules, discount = 0) {
   const amount = (line) => toPaisa(line.unitPrice) * line.quantity;
@@ -24,7 +27,7 @@ export function calculateBill(lines, rules, discount = 0) {
 
   const taxable = { ALL: 0 };
   let before = 0;
-  for (const kind of ['CONSULTATION', 'SERVICE', 'MEDICINE', 'LAB']) {
+  for (const kind of ['CONSULTATION', 'SERVICE', 'MEDICINE', 'LAB', 'BED']) {
     const size = sum(lines.filter((line) => line.kind === kind && !line.taxIncluded).map(amount));
     // Rounding the running total, not each share, makes the shares add up to the discount.
     const share = (upTo) => (subtotal ? Math.round((off * upTo) / subtotal) : 0);
@@ -33,21 +36,28 @@ export function calculateBill(lines, rules, discount = 0) {
     before += size;
   }
 
+  // A rate has two decimals, so in hundredths of a percent it is whole.
+  const taxOn = (paisa, rule) => Math.round((paisa * Math.round(Number(rule.ratePercent) * 100)) / 10_000);
   const taxes = rules
     .filter((rule) => taxable[rule.appliesTo] > 0 && Number(rule.ratePercent) > 0)
     .map((rule) => ({
       name: rule.name,
       ratePercent: Number(rule.ratePercent),
-      // A rate has two decimals, so in hundredths of a percent it is whole.
-      paisa: Math.round((taxable[rule.appliesTo] * Math.round(Number(rule.ratePercent) * 100)) / 10_000),
+      paisa: taxOn(taxable[rule.appliesTo], rule),
     }));
   const taxTotal = sum(taxes.map((tax) => tax.paisa));
+  const total = subtotal - off + taxTotal;
+
+  const medicines = sum(lines.filter((line) => line.kind === 'MEDICINE').map(amount));
+  const medicineTaxes = rules.filter((rule) => ['ALL', 'MEDICINE'].includes(rule.appliesTo)).map((rule) => taxOn(taxable.MEDICINE, rule));
+  const medicineTotal = medicines - (subtotal ? Math.round((off * medicines) / subtotal) : 0) + sum(medicineTaxes);
 
   return {
     subtotal: toRupees(subtotal),
     discount: toRupees(off),
     taxes: taxes.map(({ paisa, ...tax }) => ({ ...tax, amount: toRupees(paisa) })),
     taxTotal: toRupees(taxTotal),
-    total: toRupees(subtotal - off + taxTotal),
+    total: toRupees(total),
+    medicineTotal: toRupees(Math.min(medicineTotal, total)),
   };
 }

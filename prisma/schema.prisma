@@ -57,23 +57,26 @@ enum DocumentType {
 }
 
 model Hospital {
-  id            Int            @id @default(autoincrement())
-  name          String         @db.VarChar(255)
-  phone         String?        @db.VarChar(50)
-  status        HospitalStatus @default(PENDING_KYB)
-  activatedAt   DateTime?      @map("activated_at")
+  id              Int            @id @default(autoincrement())
+  name            String         @db.VarChar(255)
+  phone           String?        @db.VarChar(50)
+  status          HospitalStatus @default(PENDING_KYB)
+  activatedAt     DateTime?      @map("activated_at")
   /// The subscription plan, chosen in the KYB wizard. Null until then.
-  planId        Int?           @map("plan_id")
-  billingCycle  BillingCycle   @default(MONTHLY) @map("billing_cycle")
+  planId          Int?           @map("plan_id")
+  billingCycle    BillingCycle   @default(MONTHLY) @map("billing_cycle")
   /// The last patient number given out. Raised in the same statement that reads
   /// it, so two desks registering at once never share one.
-  lastPatientNo Int            @default(0) @map("last_patient_no")
+  lastPatientNo   Int            @default(0) @map("last_patient_no")
   /// The last bill number given out, raised the same way. No number is skipped.
-  lastBillNo    Int            @default(0) @map("last_bill_no")
+  lastBillNo      Int            @default(0) @map("last_bill_no")
   /// The last number put on a lab sample.
-  lastSampleNo  Int            @default(0) @map("last_sample_no")
-  createdAt     DateTime       @default(now()) @map("created_at")
-  updatedAt     DateTime       @default(now()) @updatedAt @map("updated_at")
+  lastSampleNo    Int            @default(0) @map("last_sample_no")
+  /// The last number put on a deposit slip, and given to a hospital stay.
+  lastReceiptNo   Int            @default(0) @map("last_receipt_no")
+  lastAdmissionNo Int            @default(0) @map("last_admission_no")
+  createdAt       DateTime       @default(now()) @map("created_at")
+  updatedAt       DateTime       @default(now()) @updatedAt @map("updated_at")
 
   users          User[]
   kyb            HospitalKyb?
@@ -97,6 +100,9 @@ model Hospital {
   labTests       LabTest[]
   labOrders      LabOrder[]
   labSamples     LabSample[]
+  depositEntries DepositEntry[]
+  wards          Ward[]
+  admissions     Admission[]
 
   @@index([planId])
   @@map("hospitals")
@@ -170,6 +176,14 @@ model User {
   samplesTaken     LabSample[]         @relation("SampleTakenBy")
   samplesRejected  LabSample[]         @relation("SampleRejectedBy")
   labReports       LabReport[]
+  depositEntries   DepositEntry[]
+  admissions       Admission[]         @relation("AdmissionDoctor")
+  admissionsAsked  Admission[]         @relation("AdmissionCreatedBy")
+  admitted         Admission[]         @relation("AdmissionAdmittedBy")
+  discharged       Admission[]         @relation("AdmissionDischargedBy")
+  bedsGiven        BedStay[]
+  chargesAdded     AdmissionCharge[]   @relation("ChargeCreatedBy")
+  chargesCancelled AdmissionCharge[]   @relation("ChargeCancelledBy")
 
   @@index([hospitalId])
   @@map("users")
@@ -375,6 +389,9 @@ model Patient {
   /// When someone last asked about allergies. Null = not asked yet, which is not
   /// the same as having none.
   allergiesCheckedAt DateTime? @map("allergies_checked_at")
+  /// What the hospital holds for them. Only changes together with a DepositEntry.
+  depositTreatment   Decimal   @default(0) @map("deposit_treatment") @db.Decimal(12, 2)
+  depositMedicine    Decimal   @default(0) @map("deposit_medicine") @db.Decimal(12, 2)
   createdAt          DateTime  @default(now()) @map("created_at")
   updatedAt          DateTime  @default(now()) @updatedAt @map("updated_at")
 
@@ -386,6 +403,8 @@ model Patient {
   allergies     Allergy[]
   dispenses     Dispense[]
   labOrders     LabOrder[]
+  deposits      DepositEntry[]
+  admissions    Admission[]
 
   @@unique([hospitalId, patientNo])
   @@index([hospitalId, phone])
@@ -444,6 +463,7 @@ model Appointment {
   consultation Consultation?
   vitalSigns   VitalSigns[]
   labOrders    LabOrder[]
+  admissions   Admission[]
 
   @@unique([hospitalId, bookingCode])
   @@unique([doctorId, tokenDay, tokenNo])
@@ -465,9 +485,10 @@ model TokenCounter {
 }
 
 // -----------------------------------------------------------------------------
-// Billing. Patients pay before they are seen, so a bill is always paid in full
-// when it is made: there are no drafts and no balances. Bills and refunds are
-// never changed afterwards; triggers in the migration refuse it.
+// Billing. A bill is always paid in full when it is made, with money, from the
+// patient's deposit, or both: there are no drafts and no balances. Patients pay
+// before they are seen; a hospital stay is one bill at the end. Bills and refunds
+// are never changed afterwards; triggers in the migration refuse it.
 // -----------------------------------------------------------------------------
 
 enum BillLineKind {
@@ -475,6 +496,7 @@ enum BillLineKind {
   SERVICE
   MEDICINE
   LAB
+  BED
 }
 
 enum TaxScope {
@@ -483,6 +505,7 @@ enum TaxScope {
   SERVICE
   MEDICINE
   LAB
+  BED
 }
 
 /// A tax the hospital adds to its bills, set by its admin. No active rule, no tax.
@@ -513,8 +536,9 @@ model Service {
   createdAt  DateTime @default(now()) @map("created_at")
   updatedAt  DateTime @default(now()) @updatedAt @map("updated_at")
 
-  hospital Hospital   @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  hospital Hospital          @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
   lines    BillLine[]
+  charges  AdmissionCharge[]
 
   @@unique([hospitalId, name])
   @@map("services")
@@ -525,6 +549,8 @@ enum PaymentMethod {
   CARD
   ONLINE
   BANK_TRANSFER
+  /// Out of, or back into, what the patient paid in advance: no money changes hands.
+  DEPOSIT
 }
 
 /// Names, prices and taxes are copied in, so changing a price or a tax rule
@@ -538,6 +564,8 @@ model Bill {
   patientId      Int?          @map("patient_id")
   customerName   String?       @map("customer_name") @db.VarChar(120)
   appointmentId  Int?          @map("appointment_id")
+  /// The hospital stay it is the final bill of.
+  admissionId    Int?          @map("admission_id")
   subtotal       Decimal       @db.Decimal(12, 2)
   discount       Decimal       @default(0) @db.Decimal(12, 2)
   discountReason String?       @map("discount_reason") @db.VarChar(255)
@@ -545,6 +573,9 @@ model Bill {
   taxes          Json          @default("[]")
   taxTotal       Decimal       @default(0) @map("tax_total") @db.Decimal(12, 2)
   total          Decimal       @db.Decimal(12, 2)
+  /// The part of the total taken from the patient's deposit.
+  fromDeposit    Decimal       @default(0) @map("from_deposit") @db.Decimal(12, 2)
+  /// How the rest was paid; DEPOSIT when there was no rest.
   method         PaymentMethod
   /// The card slip or online transaction number.
   reference      String?       @db.VarChar(100)
@@ -554,21 +585,25 @@ model Bill {
   createdById    Int           @map("created_by_id")
   createdAt      DateTime      @default(now()) @map("created_at")
 
-  hospital    Hospital     @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
-  patient     Patient?     @relation(fields: [patientId], references: [id], onDelete: Restrict)
-  appointment Appointment? @relation("AppointmentBills", fields: [appointmentId], references: [id], onDelete: Restrict)
-  createdBy   User         @relation(fields: [createdById], references: [id], onDelete: Restrict)
-  paidFor     Appointment? @relation("AppointmentPayment")
+  hospital    Hospital       @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  patient     Patient?       @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  appointment Appointment?   @relation("AppointmentBills", fields: [appointmentId], references: [id], onDelete: Restrict)
+  createdBy   User           @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  admission   Admission?     @relation("AdmissionBills", fields: [admissionId], references: [id], onDelete: Restrict)
+  paidFor     Appointment?   @relation("AppointmentPayment")
+  paidStay    Admission?     @relation("AdmissionPayment")
   lines       BillLine[]
   refund      Refund?
   dispense    Dispense?
   labOrder    LabOrder?
+  deposits    DepositEntry[]
 
   @@unique([hospitalId, billNo])
   @@unique([hospitalId, requestKey])
   @@index([hospitalId, createdAt])
   @@index([patientId])
   @@index([appointmentId])
+  @@index([admissionId])
   @@map("bills")
 }
 
@@ -597,6 +632,8 @@ model Refund {
   hospitalId  Int           @map("hospital_id")
   billId      Int           @unique @map("bill_id")
   amount      Decimal       @db.Decimal(12, 2)
+  /// The part that went back into the patient's deposit instead of their hand.
+  toDeposit   Decimal       @default(0) @map("to_deposit") @db.Decimal(12, 2)
   method      PaymentMethod
   reason      String        @db.VarChar(255)
   createdById Int           @map("created_by_id")
@@ -611,6 +648,65 @@ model Refund {
 }
 
 // -----------------------------------------------------------------------------
+// Deposits: money a patient pays in advance, when admitted or for treatment
+// later on. Each patient has two balances. Entries are only ever added, and a
+// balance always equals the sum of its entries; the migration enforces both.
+// -----------------------------------------------------------------------------
+
+enum DepositPot {
+  /// Pays for anything.
+  TREATMENT
+  /// Pays for medicines only.
+  MEDICINE
+}
+
+enum DepositChange {
+  PAID_IN
+  /// Paid a bill, or part of one.
+  USED
+  /// Came back because that bill was refunded.
+  REFUNDED
+  /// Given back to the patient.
+  PAID_OUT
+}
+
+model DepositEntry {
+  id          Int            @id @default(autoincrement())
+  hospitalId  Int            @map("hospital_id")
+  patientId   Int            @map("patient_id")
+  pot         DepositPot
+  change      DepositChange
+  /// Added (+) or taken (-).
+  amount      Decimal        @db.Decimal(12, 2)
+  /// What this pot held afterwards.
+  balance     Decimal        @db.Decimal(12, 2)
+  /// How the money came in or went out. Empty when none changed hands.
+  method      PaymentMethod?
+  reference   String?        @db.VarChar(100)
+  reason      String?        @db.VarChar(255)
+  /// On the slip the patient gets: 1, 2, 3… within the hospital. Paying into
+  /// both pots at once is one slip.
+  receiptNo   Int?           @map("receipt_no")
+  billId      Int?           @map("bill_id")
+  /// The same payment sent twice counts once, like a bill's request key.
+  requestKey  String?        @map("request_key") @db.VarChar(64)
+  createdById Int            @map("created_by_id")
+  createdAt   DateTime       @default(now()) @map("created_at")
+
+  hospital  Hospital @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  patient   Patient  @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  bill      Bill?    @relation(fields: [billId], references: [id], onDelete: Restrict)
+  createdBy User     @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@unique([hospitalId, receiptNo, pot])
+  @@unique([hospitalId, requestKey, pot])
+  @@index([patientId])
+  @@index([billId])
+  @@index([hospitalId, createdAt])
+  @@map("deposit_entries")
+}
+
+// -----------------------------------------------------------------------------
 // Medical records of a visit. What was written stays: readings and later notes
 // are only added, and a finished consultation is locked. Triggers in the
 // migration enforce it.
@@ -621,7 +717,9 @@ model VitalSigns {
   id            Int      @id @default(autoincrement())
   hospitalId    Int      @map("hospital_id")
   patientId     Int      @map("patient_id")
-  appointmentId Int      @map("appointment_id")
+  /// Taken at a visit, or during a hospital stay: one of the two.
+  appointmentId Int?     @map("appointment_id")
+  admissionId   Int?     @map("admission_id")
   /// mmHg
   systolic      Int?
   diastolic     Int?
@@ -636,12 +734,14 @@ model VitalSigns {
   recordedById  Int      @map("recorded_by_id")
   createdAt     DateTime @default(now()) @map("created_at")
 
-  hospital    Hospital    @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
-  patient     Patient     @relation(fields: [patientId], references: [id], onDelete: Restrict)
-  appointment Appointment @relation(fields: [appointmentId], references: [id], onDelete: Restrict)
-  recordedBy  User        @relation(fields: [recordedById], references: [id], onDelete: Restrict)
+  hospital    Hospital     @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  patient     Patient      @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  appointment Appointment? @relation(fields: [appointmentId], references: [id], onDelete: Restrict)
+  admission   Admission?   @relation(fields: [admissionId], references: [id], onDelete: Restrict)
+  recordedBy  User         @relation(fields: [recordedById], references: [id], onDelete: Restrict)
 
   @@index([appointmentId])
+  @@index([admissionId])
   @@index([patientId])
   @@map("vital_signs")
 }
@@ -667,35 +767,50 @@ model Allergy {
   @@map("allergies")
 }
 
-/// What the doctor wrote about one visit. A draft until finishedAt is set.
+enum ConsultationKind {
+  VISIT
+  /// One round during a hospital stay. A stay has many.
+  ROUND
+  /// The summary a patient goes home with. If they stay after all, the next one counts.
+  DISCHARGE
+}
+
+/// What a doctor wrote: about one visit, on one round of the ward, or when the
+/// patient went home. A draft until finishedAt is set; only visits have drafts.
 model Consultation {
-  id            Int       @id @default(autoincrement())
-  hospitalId    Int       @map("hospital_id")
-  patientId     Int       @map("patient_id")
-  appointmentId Int       @unique @map("appointment_id")
-  doctorId      Int       @map("doctor_id")
-  complaint     String?   @db.Text
-  findings      String?   @db.Text
-  diagnosis     String?   @db.Text
-  advice        String?   @db.Text
-  followUpOn    DateTime? @map("follow_up_on") @db.Date
+  id            Int              @id @default(autoincrement())
+  hospitalId    Int              @map("hospital_id")
+  patientId     Int              @map("patient_id")
+  kind          ConsultationKind @default(VISIT)
+  /// For a visit its appointment, otherwise the hospital stay.
+  appointmentId Int?             @unique @map("appointment_id")
+  admissionId   Int?             @map("admission_id")
+  doctorId      Int              @map("doctor_id")
+  complaint     String?          @db.Text
+  findings      String?          @db.Text
+  diagnosis     String?          @db.Text
+  advice        String?          @db.Text
+  followUpOn    DateTime?        @map("follow_up_on") @db.Date
   /// Goes up with every save, so an old window can't overwrite newer notes.
-  version       Int       @default(1)
+  version       Int              @default(1)
   /// Which open window saved last. If its reply got lost, that window may save
-  /// again; any other has to start from the latest notes.
-  editor        String?   @db.VarChar(64)
-  finishedAt    DateTime? @map("finished_at")
-  createdAt     DateTime  @default(now()) @map("created_at")
-  updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at")
+  /// again; any other has to start from the latest notes. On a stay each note is
+  /// its own, so the same window saving again is the same note.
+  editor        String?          @db.VarChar(64)
+  finishedAt    DateTime?        @map("finished_at")
+  createdAt     DateTime         @default(now()) @map("created_at")
+  updatedAt     DateTime         @default(now()) @updatedAt @map("updated_at")
 
   hospital    Hospital             @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
   patient     Patient              @relation(fields: [patientId], references: [id], onDelete: Restrict)
-  appointment Appointment          @relation(fields: [appointmentId], references: [id], onDelete: Restrict)
+  appointment Appointment?         @relation(fields: [appointmentId], references: [id], onDelete: Restrict)
+  admission   Admission?           @relation(fields: [admissionId], references: [id], onDelete: Restrict)
   doctor      User                 @relation(fields: [doctorId], references: [id], onDelete: Restrict)
   medicines   PrescribedMedicine[]
   notes       ConsultationNote[]
   dispenses   Dispense[]
 
+  @@unique([admissionId, editor])
   @@index([patientId, finishedAt])
   @@map("consultations")
 }
@@ -845,11 +960,15 @@ model StockMovement {
   @@map("stock_movements")
 }
 
-/// Medicines given out together, with the bill that paid for them.
+/// Medicines given out together: paid for with a bill, or put on a hospital
+/// stay's account to be paid at the end.
 model Dispense {
   id             Int      @id @default(autoincrement())
   hospitalId     Int      @map("hospital_id")
-  billId         Int      @unique @map("bill_id")
+  billId         Int?     @unique @map("bill_id")
+  admissionId    Int?     @map("admission_id")
+  /// For a stay: the same hand-over sent twice counts once. A bill has its own key.
+  requestKey     String?  @map("request_key") @db.VarChar(64)
   patientId      Int?     @map("patient_id")
   /// The prescription it was for; null for a sale without one.
   consultationId Int?     @map("consultation_id")
@@ -858,14 +977,18 @@ model Dispense {
   createdById    Int      @map("created_by_id")
   createdAt      DateTime @default(now()) @map("created_at")
 
-  hospital     Hospital       @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
-  bill         Bill           @relation(fields: [billId], references: [id], onDelete: Restrict)
-  patient      Patient?       @relation(fields: [patientId], references: [id], onDelete: Restrict)
-  consultation Consultation?  @relation(fields: [consultationId], references: [id], onDelete: Restrict)
-  createdBy    User           @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  hospital     Hospital          @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  bill         Bill?             @relation(fields: [billId], references: [id], onDelete: Restrict)
+  admission    Admission?        @relation(fields: [admissionId], references: [id], onDelete: Restrict)
+  patient      Patient?          @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  consultation Consultation?     @relation(fields: [consultationId], references: [id], onDelete: Restrict)
+  createdBy    User              @relation(fields: [createdById], references: [id], onDelete: Restrict)
   lines        DispenseLine[]
+  charges      AdmissionCharge[]
 
+  @@unique([hospitalId, requestKey])
   @@index([consultationId])
+  @@index([admissionId])
   @@map("dispenses")
 }
 
@@ -893,8 +1016,8 @@ model DispenseLine {
 }
 
 // -----------------------------------------------------------------------------
-// Laboratory. An order is paid before a sample is taken, and no result is
-// entered without one. Results are only added: a correction is a new report that
+// Laboratory. An order is paid, or put on a hospital stay's account, before a
+// sample is taken, and no result is entered without one. Results are only added: a correction is a new report that
 // replaces the one before it, which stays on record.
 // -----------------------------------------------------------------------------
 
@@ -968,6 +1091,8 @@ model LabOrder {
   /// The visit it was ordered in; null when the front desk ordered it for
   /// someone who came only for tests.
   appointmentId Int?           @map("appointment_id")
+  /// The hospital stay whose account it is on, to be paid at the end.
+  admissionId   Int?           @map("admission_id")
   orderedById   Int            @map("ordered_by_id")
   isUrgent      Boolean        @default(false) @map("is_urgent")
   /// For the lab: "Fasting", or who sent the patient.
@@ -979,17 +1104,20 @@ model LabOrder {
   createdAt     DateTime       @default(now()) @map("created_at")
   doneAt        DateTime?      @map("done_at")
 
-  hospital    Hospital       @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
-  patient     Patient        @relation(fields: [patientId], references: [id], onDelete: Restrict)
-  appointment Appointment?   @relation(fields: [appointmentId], references: [id], onDelete: Restrict)
-  orderedBy   User           @relation(fields: [orderedById], references: [id], onDelete: Restrict)
-  paidBill    Bill?          @relation(fields: [paidBillId], references: [id], onDelete: Restrict)
+  hospital    Hospital          @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  patient     Patient           @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  appointment Appointment?      @relation(fields: [appointmentId], references: [id], onDelete: Restrict)
+  admission   Admission?        @relation(fields: [admissionId], references: [id], onDelete: Restrict)
+  orderedBy   User              @relation(fields: [orderedById], references: [id], onDelete: Restrict)
+  paidBill    Bill?             @relation(fields: [paidBillId], references: [id], onDelete: Restrict)
   tests       LabOrderTest[]
   samples     LabSample[]
+  charges     AdmissionCharge[]
 
   @@index([hospitalId, status])
   @@index([patientId])
   @@index([appointmentId])
+  @@index([admissionId])
   @@map("lab_orders")
 }
 
@@ -1078,4 +1206,158 @@ model LabResult {
 
   @@unique([reportId, position])
   @@map("lab_results")
+}
+
+// -----------------------------------------------------------------------------
+// Hospital stays. A bed holds one patient, a patient has one stay at a time, and
+// what a stay costs is collected on its account until the final bill. Partial
+// unique indexes and triggers in the migration enforce it.
+// -----------------------------------------------------------------------------
+
+/// Rooms with one price. Private rooms at another price are another ward.
+model Ward {
+  id         Int      @id @default(autoincrement())
+  hospitalId Int      @map("hospital_id")
+  name       String   @db.VarChar(120)
+  /// For one bed, one calendar day, before tax.
+  dailyPrice Decimal  @map("daily_price") @db.Decimal(12, 2)
+  /// What the front desk suggests paying in when a patient is admitted here.
+  deposit    Decimal  @default(0) @db.Decimal(12, 2)
+  isActive   Boolean  @default(true) @map("is_active")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at")
+
+  hospital Hospital @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  beds     Bed[]
+
+  @@unique([hospitalId, name])
+  @@map("wards")
+}
+
+model Bed {
+  id        Int      @id @default(autoincrement())
+  wardId    Int      @map("ward_id")
+  /// What is written on it: "1", "A-3".
+  name      String   @db.VarChar(30)
+  /// Off while it is being repaired, or gone.
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  ward  Ward      @relation(fields: [wardId], references: [id], onDelete: Restrict)
+  stays BedStay[]
+
+  @@unique([wardId, name])
+  @@map("beds")
+}
+
+/// REQUESTED by a doctor, then ADMITTED to a bed by the front desk, then
+/// DISCHARGED with the final bill. CANCELLED before any treatment.
+enum AdmissionStatus {
+  REQUESTED
+  ADMITTED
+  DISCHARGED
+  CANCELLED
+}
+
+model Admission {
+  id             Int             @id @default(autoincrement())
+  hospitalId     Int             @map("hospital_id")
+  /// 1, 2, 3… within the hospital, given with the bed.
+  admissionNo    Int?            @map("admission_no")
+  patientId      Int             @map("patient_id")
+  /// Who is responsible for the patient.
+  doctorId       Int             @map("doctor_id")
+  /// The visit the doctor decided it in; null when the front desk admitted them.
+  appointmentId  Int?            @map("appointment_id")
+  status         AdmissionStatus @default(REQUESTED)
+  /// For the front desk, such as what kind of bed. Nothing medical.
+  note           String?         @db.VarChar(255)
+  cancelReason   String?         @map("cancel_reason") @db.VarChar(255)
+  createdById    Int             @map("created_by_id")
+  createdAt      DateTime        @default(now()) @map("created_at")
+  admittedById   Int?            @map("admitted_by_id")
+  admittedAt     DateTime?       @map("admitted_at")
+  /// The doctor wrote the discharge summary: the patient may go once it is paid.
+  readyAt        DateTime?       @map("ready_at")
+  dischargedById Int?            @map("discharged_by_id")
+  dischargedAt   DateTime?       @map("discharged_at")
+  /// The final bill. Empty again if it is refunded, so that it can be put right.
+  paidBillId     Int?            @unique @map("paid_bill_id")
+
+  hospital      Hospital          @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  patient       Patient           @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  doctor        User              @relation("AdmissionDoctor", fields: [doctorId], references: [id], onDelete: Restrict)
+  appointment   Appointment?      @relation(fields: [appointmentId], references: [id], onDelete: Restrict)
+  createdBy     User              @relation("AdmissionCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  admittedBy    User?             @relation("AdmissionAdmittedBy", fields: [admittedById], references: [id], onDelete: Restrict)
+  dischargedBy  User?             @relation("AdmissionDischargedBy", fields: [dischargedById], references: [id], onDelete: Restrict)
+  paidBill      Bill?             @relation("AdmissionPayment", fields: [paidBillId], references: [id], onDelete: Restrict)
+  bills         Bill[]            @relation("AdmissionBills")
+  stays         BedStay[]
+  charges       AdmissionCharge[]
+  consultations Consultation[]
+  vitalSigns    VitalSigns[]
+  labOrders     LabOrder[]
+  dispenses     Dispense[]
+
+  @@unique([hospitalId, admissionNo])
+  @@index([hospitalId, status])
+  @@index([patientId])
+  @@index([appointmentId])
+  @@map("admissions")
+}
+
+/// Time in one bed. Moving ends one and starts the next. The names and the price
+/// are copied, so a later change of price doesn't touch a patient already here.
+model BedStay {
+  id          Int       @id @default(autoincrement())
+  admissionId Int       @map("admission_id")
+  bedId       Int       @map("bed_id")
+  wardName    String    @map("ward_name") @db.VarChar(120)
+  bedName     String    @map("bed_name") @db.VarChar(30)
+  dailyPrice  Decimal   @map("daily_price") @db.Decimal(12, 2)
+  startedAt   DateTime  @default(now()) @map("started_at")
+  endedAt     DateTime? @map("ended_at")
+  createdById Int       @map("created_by_id")
+
+  admission Admission @relation(fields: [admissionId], references: [id], onDelete: Restrict)
+  bed       Bed       @relation(fields: [bedId], references: [id], onDelete: Restrict)
+  createdBy User      @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([admissionId])
+  @@index([bedId])
+  @@map("bed_stays")
+}
+
+/// Something on a stay's account: a service, a medicine, a lab test. The bed is
+/// not here; it is worked out from the days. A mistake is cancelled, not deleted.
+model AdmissionCharge {
+  id            Int          @id @default(autoincrement())
+  admissionId   Int          @map("admission_id")
+  kind          BillLineKind
+  serviceId     Int?         @map("service_id")
+  dispenseId    Int?         @map("dispense_id")
+  labOrderId    Int?         @map("lab_order_id")
+  description   String       @db.VarChar(255)
+  quantity      Int
+  unitPrice     Decimal      @map("unit_price") @db.Decimal(12, 2)
+  taxIncluded   Boolean      @default(false) @map("tax_included")
+  requestKey    String?      @map("request_key") @db.VarChar(64)
+  createdById   Int          @map("created_by_id")
+  createdAt     DateTime     @default(now()) @map("created_at")
+  cancelledById Int?         @map("cancelled_by_id")
+  cancelledAt   DateTime?    @map("cancelled_at")
+  cancelReason  String?      @map("cancel_reason") @db.VarChar(255)
+
+  admission   Admission @relation(fields: [admissionId], references: [id], onDelete: Restrict)
+  service     Service?  @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  dispense    Dispense? @relation(fields: [dispenseId], references: [id], onDelete: Restrict)
+  labOrder    LabOrder? @relation(fields: [labOrderId], references: [id], onDelete: Restrict)
+  createdBy   User      @relation("ChargeCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  cancelledBy User?     @relation("ChargeCancelledBy", fields: [cancelledById], references: [id], onDelete: Restrict)
+
+  @@unique([admissionId, requestKey])
+  @@index([dispenseId])
+  @@index([labOrderId])
+  @@map("admission_charges")
 }

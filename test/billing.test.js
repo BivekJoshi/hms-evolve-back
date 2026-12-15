@@ -37,7 +37,7 @@ async function newClinic(consultationFee = 500) {
 test('sums: exact to the paisa, tax after discount, only on what a rule covers', () => {
   const visit = { kind: 'CONSULTATION', quantity: 1, unitPrice: 500 };
   const ecg = { kind: 'SERVICE', quantity: 3, unitPrice: 0.1 };
-  assert.deepEqual(calculateBill([visit], []), { subtotal: 500, discount: 0, taxes: [], taxTotal: 0, total: 500 });
+  assert.deepEqual(calculateBill([visit], []), { subtotal: 500, discount: 0, taxes: [], taxTotal: 0, total: 500, medicineTotal: 0 });
   assert.equal(calculateBill([ecg], []).total, 0.3); // 0.1 * 3 is 0.30000000000000004 in floating point
 
   const all = { name: 'A', ratePercent: 13, appliesTo: 'ALL' };
@@ -187,7 +187,7 @@ test('refunds: once, by the right people, and the visit is unpaid again', async 
   assert.equal((await refund(admin, here.paidBill.id)).status, 200);
 
   const { takings } = await admin.get(`/hospital/bills?day=${localDay()}`);
-  assert.deepEqual(takings, { collected: { CARD: 500, CASH: 1000 }, refunded: { CASH: 1000 } });
+  assert.deepEqual(takings, { collected: { CARD: 500, CASH: 1000 }, refunded: { CASH: 1000 }, depositsIn: 0, depositsOut: 0 });
 });
 
 test('discounts need an admin and a reason; a fully discounted visit counts as paid', async () => {

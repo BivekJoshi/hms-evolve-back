@@ -5,6 +5,7 @@ import { ApiError } from '../../utils/ApiError.js';
 import { fromDateColumn } from '../../utils/localTime.js';
 import { findAppointment } from './appointment.service.js';
 import { orderSelect, toOrder } from './labOrder.service.js';
+import { whereNow } from './stayAccount.service.js';
 
 /**
  * A visit: one appointment and the medical records around it, read together so
@@ -16,15 +17,16 @@ import { orderSelect, toOrder } from './labOrder.service.js';
 const HISTORY_LENGTH = 10;
 const LAB_LENGTH = 20;
 
-const toVitals = ({ recordedBy, temperature, weight, ...reading }) => ({
+export const toVitals = ({ recordedBy, temperature, weight, ...reading }) => ({
   ...reading,
   temperature: temperature && Number(temperature),
   weight: weight && Number(weight),
   recordedBy: recordedBy.name,
 });
 
-const toConsultation = ({ notes, ...consultation }) => ({
+export const toConsultation = ({ notes, doctor: { doctorProfile, ...doctor }, ...consultation }) => ({
   ...consultation,
+  doctor: { ...doctor, ...doctorProfile }, // for the signature on paper
   followUpOn: fromDateColumn(consultation.followUpOn),
   notes: notes.map(({ writtenBy, ...note }) => ({ ...note, writtenBy: writtenBy.name })),
 });
@@ -45,13 +47,38 @@ export function assertArrived(appointment) {
   }
 }
 
+export async function readAllergies(patientId) {
+  const [allergies, patient] = await Promise.all([
+    prisma.allergy.findMany({ where: { patientId, removedAt: null }, select: { id: true, substance: true, reaction: true }, orderBy: { id: 'asc' } }),
+    prisma.patient.findUnique({ where: { id: patientId }, select: { allergiesCheckedAt: true } }),
+  ]);
+  // Not asked yet is not the same as none.
+  return { allergies, allergiesChecked: allergies.length > 0 || Boolean(patient.allergiesCheckedAt) };
+}
+
+/** Earlier visits, and what patients went home with after a hospital stay. `except` names the visit or stay being looked at. */
+export async function readHistory(hospitalId, patientId, { appointmentId = null, admissionId = null }) {
+  const where = {
+    hospitalId,
+    patientId,
+    finishedAt: { not: null },
+    OR: [
+      { kind: 'VISIT', ...(appointmentId ? { appointmentId: { not: appointmentId } } : {}) },
+      { kind: 'DISCHARGE', ...(admissionId ? { admissionId: { not: admissionId } } : {}) },
+    ],
+  };
+  const [history, historyTotal] = await Promise.all([
+    prisma.consultation.findMany({ where, select: consultationSelect, orderBy: { finishedAt: 'desc' }, take: HISTORY_LENGTH }),
+    prisma.consultation.count({ where }),
+  ]);
+  return { history: history.map(toConsultation), historyTotal };
+}
+
 /** The doctor's part: their notes on this visit, what happened on earlier ones, and the patient's lab tests. */
 async function readNotes(hospitalId, { id, patient }) {
-  const earlier = { hospitalId, patientId: patient.id, finishedAt: { not: null }, appointmentId: { not: id } };
-  const [consultation, history, historyTotal, labOrders] = await Promise.all([
+  const [consultation, history, labOrders] = await Promise.all([
     prisma.consultation.findUnique({ where: { appointmentId: id }, select: consultationSelect }),
-    prisma.consultation.findMany({ where: earlier, select: consultationSelect, orderBy: { finishedAt: 'desc' }, take: HISTORY_LENGTH }),
-    prisma.consultation.count({ where: earlier }),
+    readHistory(hospitalId, patient.id, { appointmentId: id }),
     // This visit's orders wherever they stand, and finished ones from any other time.
     prisma.labOrder.findMany({
       where: { hospitalId, patientId: patient.id, status: { not: 'CANCELLED' }, OR: [{ appointmentId: id }, { status: 'DONE' }] },
@@ -60,7 +87,7 @@ async function readNotes(hospitalId, { id, patient }) {
       take: LAB_LENGTH,
     }),
   ]);
-  return { consultation: consultation && toConsultation(consultation), history: history.map(toConsultation), historyTotal, labOrders: labOrders.map((order) => toOrder(order, 'lab')) };
+  return { consultation: consultation && toConsultation(consultation), ...history, labOrders: labOrders.map((order) => toOrder(order, 'lab')) };
 }
 
 export async function openVisit(user, appointmentId) {
@@ -68,14 +95,13 @@ export async function openVisit(user, appointmentId) {
   const appointment = await findVisit(user, appointmentId);
   const writesNotes = permissionsOf(user.role).includes('consultation:write');
 
-  const [vitals, allergies, patient, doctor, hospital, notes] = await Promise.all([
+  const [vitals, allergies, admission, doctor, hospital, notes] = await Promise.all([
     prisma.vitalSigns.findMany({ where: { hospitalId, appointmentId }, select: vitalsSelect, orderBy: { id: 'desc' } }),
-    prisma.allergy.findMany({
-      where: { hospitalId, patientId: appointment.patient.id, removedAt: null },
-      select: { id: true, substance: true, reaction: true },
-      orderBy: { id: 'asc' },
+    readAllergies(appointment.patient.id),
+    prisma.admission.findFirst({
+      where: { patientId: appointment.patient.id, status: { in: ['REQUESTED', 'ADMITTED'] } },
+      select: { id: true, status: true, admissionNo: true, stays: { where: { endedAt: null }, select: { wardName: true, bedName: true } } },
     }),
-    prisma.patient.findUnique({ where: { id: appointment.patient.id }, select: { allergiesCheckedAt: true } }),
     prisma.doctorProfile.findUnique({ where: { userId: appointment.doctor.id }, select: { qualification: true, registrationNo: true } }),
     prisma.hospital.findUnique({
       where: { id: hospitalId },
@@ -92,9 +118,9 @@ export async function openVisit(user, appointmentId) {
       address: [hospital.kyb?.street, hospital.kyb?.city].filter(Boolean).join(', ') || null,
     },
     vitals: vitals.map(toVitals),
-    allergies,
-    // Not asked yet is not the same as none.
-    allergiesChecked: allergies.length > 0 || Boolean(patient.allergiesCheckedAt),
+    ...allergies,
+    // The patient's stay, or that a bed has been asked for.
+    admission: admission && whereNow([admission]),
     ...notes,
   };
 }

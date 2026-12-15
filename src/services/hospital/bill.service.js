@@ -1,13 +1,14 @@
-import { PaymentMethod } from '@prisma/client';
 import { permissionsOf } from '../../config/permissions.js';
 import prisma from '../../lib/prisma.js';
 import { billSelect } from '../../lib/selects.js';
 import { ApiError } from '../../utils/ApiError.js';
-import { calculateBill } from '../../utils/billMath.js';
+import { calculateBill, toPaisa, toRupees } from '../../utils/billMath.js';
 import { isDay, onDay } from '../../utils/localTime.js';
 import { paginate } from '../../utils/pagination.js';
-import { isId, readChoice, readId, readPrice, readText, readWholeNumber } from '../../utils/readBody.js';
+import { readMethod } from '../../utils/paymentMethod.js';
+import { isId, readId, readPrice, readText, readWholeNumber } from '../../utils/readBody.js';
 import { findAppointment } from './appointment.service.js';
+import { lockDeposit, payFromDeposit, refundToDeposit, splitDeposit } from './deposit.service.js';
 import { getPatient } from './patient.service.js';
 import { listServices } from './priceList.service.js';
 import { listTaxRules } from './taxRule.service.js';
@@ -17,38 +18,56 @@ import { listTaxRules } from './taxRule.service.js';
  * mistake is put right with a refund and a new bill. The database enforces it.
  *
  * Making one has two halves, so that checking a patient in can include it:
- * prepareBill() checks everything, issueBill() writes it inside a transaction.
+ * prepareBill() checks everything, and inside a transaction startBill(), first,
+ * and issueBill(), last, write it.
  */
 
 const MAX_ITEMS = 30;
 
 /**
- * A bill as this person may see it. Names of medicines and tests tell what
- * someone is treated for, so those lines just say "Medicine" outside the pharmacy,
- * and "Lab test" unless the front desk ordered them itself.
+ * Names of medicines and tests tell what someone is treated for, so those lines
+ * just say "Medicine" outside the pharmacy, and "Lab test". A long stay would be a
+ * page of them, so with `merge` the hidden lines of one kind become one.
  */
-export function toBill(user, { lines, refund, createdBy, dispense, labOrder, ...bill }) {
+export function hideNames(user, lines, { merge = false, showLab = false } = {}) {
   const hidden = {
-    MEDICINE: permissionsOf(user.role).includes('pharmacy:dispense') ? null : 'Medicine',
-    LAB: labOrder?.appointmentId === null ? null : 'Lab test',
+    MEDICINE: permissionsOf(user.role).includes('pharmacy:dispense') ? null : ['Medicine', 'Medicines'],
+    LAB: showLab ? null : ['Lab test', 'Lab tests'],
   };
+  const merged = new Map();
+  return lines.flatMap((line) => {
+    if (!hidden[line.kind]) return [line];
+    const [one, many] = hidden[line.kind];
+    if (!merge) return [{ ...line, description: one }];
+    const key = `${line.kind} ${line.taxIncluded}`; // apart, because only one of them is taxed
+    const amount = toPaisa(line.unitPrice) * line.quantity;
+    const first = merged.get(key);
+    if (first) {
+      first.unitPrice = first.amount = toRupees(toPaisa(first.amount) + amount);
+      return [];
+    }
+    merged.set(key, { ...line, description: many, quantity: 1, unitPrice: toRupees(amount), amount: toRupees(amount) });
+    return [merged.get(key)];
+  });
+}
+
+/** A bill as this person may see it. Tests the front desk ordered itself keep their names. */
+export function toBill(user, { lines, refund, createdBy, dispense, labOrder, ...bill }) {
   const money = (row, fields) => Object.fromEntries(fields.map((field) => [field, Number(row[field])]));
   return {
     ...bill,
-    ...money(bill, ['subtotal', 'discount', 'taxTotal', 'total']),
+    ...money(bill, ['subtotal', 'discount', 'taxTotal', 'total', 'fromDeposit']),
     createdBy: createdBy.name,
     isPharmacy: Boolean(dispense),
     labOrderId: labOrder?.id ?? null,
-    lines: lines.map((line) => ({
-      ...line,
-      ...money(line, ['unitPrice', 'amount']),
-      description: hidden[line.kind] ?? line.description,
-    })),
-    refund: refund && { ...refund, amount: Number(refund.amount), createdBy: refund.createdBy.name },
+    lines: hideNames(
+      user,
+      lines.map((line) => ({ ...line, ...money(line, ['unitPrice', 'amount']) })),
+      { merge: Boolean(bill.admissionId), showLab: labOrder?.appointmentId === null },
+    ),
+    refund: refund && { ...refund, ...money(refund, ['amount', 'toDeposit']), createdBy: refund.createdBy.name },
   };
 }
-
-export const readMethod = (value) => readChoice(value, Object.values(PaymentMethod), 'Choose how it is paid');
 
 /** `[{ serviceId, quantity }]` as bill lines, at today's prices. */
 async function readServiceLines(hospitalId, items = []) {
@@ -65,21 +84,19 @@ async function readServiceLines(hospitalId, items = []) {
 
 /**
  * Check a payment and work out its bill. `consultation` is `{ doctorName, fee }`
- * when the fee is part of it, `otherLines` medicines given out or lab tests.
- * `payment` is what the desk sent:
- * `{ services, discount, discountReason, method, reference, requestKey, expectedTotal }`.
+ * when the fee is part of it, `otherLines` medicines given out, lab tests or a
+ * hospital stay's account. `payment` is what the desk sent:
+ * `{ services, discount, discountReason, fromDeposit, method, reference, requestKey, expectedTotal }`.
  * Taking it needs `permission`.
  */
 export async function prepareBill(
   user,
-  { patientId = null, customerName = null, appointmentId = null, consultation, otherLines = [], payment, permission = 'bill:create' },
+  { patientId = null, customerName = null, appointmentId = null, admissionId = null, consultation, otherLines = [], payment, permission = 'bill:create' },
 ) {
   const allowed = permissionsOf(user.role);
   if (!allowed.includes(permission)) throw ApiError.forbidden('You do not have permission to take payments', { code: 'NOT_ALLOWED' });
 
   const requestKey = readText(payment, 'requestKey', 'The payment key', { maxLength: 64, required: true });
-  const method = readMethod(payment.method);
-  const reference = readText(payment, 'reference', 'Reference', { maxLength: 100 });
   const [serviceLines, rules] = await Promise.all([
     readServiceLines(user.hospitalId, payment.services),
     listTaxRules(user.hospitalId, { activeOnly: true }),
@@ -97,7 +114,7 @@ export async function prepareBill(
     throw ApiError.forbidden('Only an admin can give a discount', { code: 'NOT_ALLOWED' });
   }
 
-  const sums = calculateBill(lines, rules, discount);
+  const { medicineTotal, ...sums } = calculateBill(lines, rules, discount);
   if (discount > sums.subtotal) throw ApiError.badRequest('The discount is more than the bill');
   if (sums.total > 99_999_999) throw ApiError.badRequest('This bill is too large');
   // The desk has told the patient an amount. If a price or tax changed since, say so before taking money.
@@ -105,14 +122,26 @@ export async function prepareBill(
     throw ApiError.conflict(`A price or tax has changed. The total is now NPR ${sums.total}.`, { code: 'TOTAL_CHANGED' });
   }
 
+  // Any part may come from the deposit; the rest is paid now.
+  const fromDeposit = readPrice(payment.fromDeposit || 0, 'The amount from the deposit');
+  if (fromDeposit > 0 && !patientId) throw ApiError.badRequest('Only a registered patient can have a deposit');
+  if (fromDeposit > sums.total) throw ApiError.badRequest('The amount from the deposit is more than the bill');
+  const isCovered = fromDeposit > 0 && fromDeposit === sums.total;
+  const method = isCovered ? 'DEPOSIT' : readMethod(payment.method);
+  const reference = isCovered ? null : readText(payment, 'reference', 'Reference', { maxLength: 100 });
+
   return {
+    user,
+    medicineTotal,
     paysConsultation: Boolean(consultation),
     data: {
       ...sums,
+      fromDeposit,
       hospitalId: user.hospitalId,
       patientId,
       customerName,
       appointmentId,
+      admissionId,
       discountReason: discount > 0 ? discountReason : null,
       method,
       reference,
@@ -123,14 +152,20 @@ export async function prepareBill(
   };
 }
 
+/** Lock the deposit a bill uses, and see that it is enough. Call this first in the transaction. */
+export async function startBill(tx, { data, medicineTotal }) {
+  if (data.fromDeposit > 0) splitDeposit(await lockDeposit(tx, data.patientId), data.fromDeposit, medicineTotal);
+}
+
 /**
  * Write a prepared bill under the hospital's next number. Returns its id.
  *
  * Everything that touches these rows locks them in one order, so two desks can
- * never wait on each other: appointment, then token counter, then hospital.
- * Inside a larger transaction, call this last.
+ * never wait on each other: patient, then appointment or stay, then what is being
+ * paid for, then token counter, then hospital. Inside a larger transaction, call
+ * this last, and startBill() first.
  */
-export async function issueBill(tx, { data, paysConsultation }) {
+export async function issueBill(tx, { user, data, medicineTotal, paysConsultation }) {
   if (paysConsultation) await tx.$queryRaw`SELECT id FROM appointments WHERE id = ${data.appointmentId} FOR UPDATE`;
   const { lastBillNo: billNo } = await tx.hospital.update({
     where: { id: data.hospitalId },
@@ -142,6 +177,10 @@ export async function issueBill(tx, { data, paysConsultation }) {
   if (paysConsultation) {
     const { count } = await tx.appointment.updateMany({ where: { id: data.appointmentId, paidBillId: null }, data: { paidBillId: id } });
     if (!count) throw ApiError.conflict('This consultation has already been paid for.', { code: 'ALREADY_PAID' });
+  }
+  if (data.fromDeposit > 0) {
+    const parts = splitDeposit(await lockDeposit(tx, data.patientId), data.fromDeposit, medicineTotal);
+    await payFromDeposit(tx, user, { patientId: data.patientId, billId: id, parts });
   }
   return id;
 }
@@ -192,7 +231,10 @@ export function createBill(user, body) {
         consultation: appointment && consultationDue(appointment),
         payment: body,
       });
-      const id = await prisma.$transaction((tx) => issueBill(tx, prepared));
+      const id = await prisma.$transaction(async (tx) => {
+        await startBill(tx, prepared);
+        return issueBill(tx, prepared);
+      });
       return getBill(user, id);
     },
   });
@@ -215,8 +257,37 @@ export async function getBill(user, id) {
   };
 }
 
-/** `{ CASH: 1500, CARD: 800 }` from a grouped sum. */
-const byMethod = (groups, field) => Object.fromEntries(groups.map((group) => [group.method, Number(group._sum[field])]));
+/**
+ * `{ CASH: 1500, CARD: 800 }`: the money that changed hands, from grouped sums as
+ * `[method, rupees]`. What was moved in or out of a deposit is not money in the till.
+ */
+function byMethod(sums) {
+  const totals = {};
+  for (const [method, rupees] of sums) {
+    if (method !== 'DEPOSIT') totals[method] = toRupees(toPaisa(totals[method] ?? 0) + toPaisa(rupees));
+  }
+  return totals;
+}
+
+/** What was taken and given back on a day, by payment method, for closing the till. Deposits paid in and out are part of it. */
+async function dayTakings(hospitalId, createdAt) {
+  const grouped = { by: ['method'], where: { hospitalId, createdAt } };
+  const [bills, refunds, deposits] = await Promise.all([
+    prisma.bill.groupBy({ ...grouped, _sum: { total: true, fromDeposit: true } }),
+    prisma.refund.groupBy({ ...grouped, _sum: { amount: true, toDeposit: true } }),
+    prisma.depositEntry.groupBy({ by: ['method', 'change'], where: { ...grouped.where, method: { not: null } }, _sum: { amount: true } }),
+  ]);
+  const deposit = (change, sign) => deposits.filter((row) => row.change === change).map((row) => [row.method, sign * row._sum.amount]);
+  const paidIn = deposit('PAID_IN', 1);
+  const paidOut = deposit('PAID_OUT', -1);
+  const total = (sums) => toRupees(sums.reduce((sum, [, rupees]) => sum + toPaisa(rupees), 0));
+  return {
+    collected: byMethod([...bills.map((row) => [row.method, row._sum.total - row._sum.fromDeposit]), ...paidIn]),
+    refunded: byMethod([...refunds.map((row) => [row.method, row._sum.amount - row._sum.toDeposit]), ...paidOut]),
+    depositsIn: total(paidIn),
+    depositsOut: total(paidOut),
+  };
+}
 
 /**
  * Bills, newest first, by day and by bill number or patient. With a day, also
@@ -238,34 +309,73 @@ export async function listBills(user, query) {
         }
       : {}),
   };
-  const takings = { where: { hospitalId: user.hospitalId, createdAt: day ?? undefined }, by: ['method'] };
 
-  const [page, collected, refunded] = await Promise.all([
+  const [page, takings] = await Promise.all([
     paginate(query, {
       count: () => prisma.bill.count({ where }),
       find: (range) => prisma.bill.findMany({ where, ...range, select: billSelect, orderBy: { id: 'desc' } }),
     }),
-    day ? prisma.bill.groupBy({ ...takings, _sum: { total: true } }) : [],
-    day ? prisma.refund.groupBy({ ...takings, _sum: { amount: true } }) : [],
+    day ? dayTakings(user.hospitalId, day) : null,
   ]);
   return {
     ...page,
     rows: page.rows.map((bill) => toBill(user, bill)),
-    takings: day ? { collected: byMethod(collected, 'total'), refunded: byMethod(refunded, 'amount') } : null,
+    takings,
   };
 }
 
-/** Give the whole amount back, once. A consultation it paid for is unpaid again. */
+/**
+ * What a refund of this bill does, from what the desk sent. The part paid from
+ * the deposit always goes back there. `keepAsDeposit` puts the rest there too;
+ * otherwise it is given back by `method`.
+ */
+export function prepareRefund(user, bill, body, reason) {
+  const total = Number(bill.total);
+  const rest = toRupees(toPaisa(total) - toPaisa(bill.fromDeposit));
+  const keeps = body.keepAsDeposit === true || (Number(bill.fromDeposit) > 0 && rest === 0);
+  if (keeps && !bill.patientId) throw ApiError.badRequest('Only a registered patient can have a deposit');
+  const toDeposit = keeps ? total : Number(bill.fromDeposit);
+  return {
+    user,
+    rest: keeps ? rest : 0,
+    patientId: bill.patientId,
+    data: {
+      hospitalId: user.hospitalId,
+      billId: bill.id,
+      amount: total,
+      toDeposit,
+      method: keeps ? 'DEPOSIT' : readMethod(body.method),
+      reason,
+      createdById: user.id,
+    },
+  };
+}
+
+/** Like a bill: startRefund() first in the transaction, writeRefund() last. */
+export async function startRefund(tx, { data, patientId }) {
+  if (data.toDeposit > 0) await lockDeposit(tx, patientId);
+}
+
+export async function writeRefund(tx, { user, data, patientId, rest }) {
+  await tx.refund.create({ data });
+  if (data.toDeposit > 0) await refundToDeposit(tx, user, { patientId, billId: data.billId, rest });
+}
+
+/**
+ * Give the whole amount back, once. A consultation it paid for is unpaid again,
+ * and so is a hospital stay, whose account can then be put right and billed again.
+ */
 export async function refundBill(user, id, body) {
   const reason = readText(body, 'reason', 'Reason for the refund', { maxLength: 255, required: true });
-  const method = readMethod(body.method);
   const bill = await getBill(user, id);
   if (bill.refund) throw alreadyRefunded();
   // Somebody has to say whether the medicines can go back on the shelf.
   if (bill.isPharmacy) throw ApiError.conflict('This bill is for medicines. The pharmacist takes them back and refunds it.', { code: 'RETURN_TO_PHARMACY' });
+  const refund = prepareRefund(user, { ...bill, patientId: bill.patient?.id ?? null }, body, reason);
 
   try {
     await prisma.$transaction(async (tx) => {
+      await startRefund(tx, refund);
       const [paidFor] = await tx.$queryRaw`SELECT status FROM appointments WHERE paid_bill_id = ${id} FOR UPDATE`;
       if (paidFor?.status === 'CHECKED_IN') {
         throw ApiError.conflict('This patient is waiting to be seen. Cancel the appointment first, then refund.', { code: 'PATIENT_WAITING' });
@@ -274,7 +384,8 @@ export async function refundBill(user, id, body) {
       if (order?.status === 'SAMPLED') {
         throw ApiError.conflict('The lab is working on these tests. They can be refunded before a sample is taken, or once they are done.', { code: 'LAB_WORKING' });
       }
-      await tx.refund.create({ data: { hospitalId: user.hospitalId, billId: id, amount: bill.total, method, reason, createdById: user.id } });
+      await writeRefund(tx, refund);
+      await tx.admission.updateMany({ where: { paidBillId: id }, data: { paidBillId: null } });
       await tx.appointment.updateMany({ where: { paidBillId: id }, data: { paidBillId: null } });
       if (order) {
         const status = order.status === 'WAITING' ? 'UNPAID' : order.status;

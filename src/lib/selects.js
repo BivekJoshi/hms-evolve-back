@@ -139,6 +139,7 @@ export const vitalsSelect = {
 /** What the doctor wrote about a visit, for toConsultation() (services/hospital/consultation.service.js). */
 export const consultationSelect = {
   id: true,
+  kind: true,
   appointmentId: true,
   complaint: true,
   findings: true,
@@ -147,7 +148,7 @@ export const consultationSelect = {
   followUpOn: true,
   version: true,
   finishedAt: true,
-  doctor: { select: { id: true, name: true } },
+  doctor: { select: { id: true, name: true, doctorProfile: { select: { qualification: true, registrationNo: true } } } },
   medicines: {
     select: { medicineId: true, name: true, dose: true, frequency: true, duration: true, instructions: true, quantity: true },
     orderBy: { position: 'asc' },
@@ -169,10 +170,12 @@ export const billSelect = {
   taxes: true,
   taxTotal: true,
   total: true,
+  fromDeposit: true,
   method: true,
   reference: true,
   createdAt: true,
   customerName: true,
+  admissionId: true,
   patient: { select: { id: true, patientNo: true, name: true, phone: true } },
   dispense: { select: { id: true } },
   labOrder: { select: { id: true, appointmentId: true } },
@@ -181,7 +184,7 @@ export const billSelect = {
     select: { id: true, kind: true, description: true, quantity: true, unitPrice: true, amount: true, taxIncluded: true },
     orderBy: { id: 'asc' },
   },
-  refund: { select: { amount: true, method: true, reason: true, createdAt: true, createdBy: { select: { name: true } } } },
+  refund: { select: { amount: true, toDeposit: true, method: true, reason: true, createdAt: true, createdBy: { select: { name: true } } } },
 };
 
 /** Primary first, then in the order they were added. */

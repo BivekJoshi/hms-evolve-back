@@ -8,11 +8,13 @@ import {
   noShow,
   reschedule,
 } from '../controllers/hospital/appointment.controller.js';
+import { askForBed } from '../controllers/hospital/admission.controller.js';
 import { addBill, getBillingOptions, getBills, getOneBill, refund } from '../controllers/hospital/bill.controller.js';
 import { addService, editService, getServices } from '../controllers/hospital/priceList.controller.js';
 import { addTaxRule, editTaxRule, getTaxRules } from '../controllers/hospital/taxRule.controller.js';
 import { checkInPatient, getTicket, walkIn } from '../controllers/hospital/checkIn.controller.js';
 import { addDepartment, editDepartment, getDepartments } from '../controllers/hospital/department.controller.js';
+import { getDeposits, getPatientDeposit, payInDeposit, payOutDeposit } from '../controllers/hospital/deposit.controller.js';
 import {
   addDoctorTimeOff,
   deleteDoctorTimeOff,
@@ -45,10 +47,12 @@ import {
   getVisit,
   putConsultation,
 } from '../controllers/hospital/visit.controller.js';
+import { addWard, addWardBeds, editBed, editWard, getWards } from '../controllers/hospital/ward.controller.js';
 import { requireAuth, requireHospital, requirePermission } from '../middleware/auth.js';
 import { idParam } from '../middleware/idParam.js';
 import { kybGate } from '../middleware/kybGate.js';
 import { receiveDocument } from '../middleware/upload.js';
+import admissionRoutes from './admission.routes.js';
 import labRoutes from './lab.routes.js';
 import pharmacyRoutes from './pharmacy.routes.js';
 
@@ -56,7 +60,7 @@ import pharmacyRoutes from './pharmacy.routes.js';
 const router = Router();
 
 router.use(requireAuth, requireHospital);
-for (const name of ['documentId', 'accountId', 'staffId', 'departmentId', 'doctorId', 'timeOffId', 'patientId', 'appointmentId', 'taxRuleId', 'serviceId', 'billId', 'allergyId', 'orderId']) {
+for (const name of ['documentId', 'accountId', 'staffId', 'departmentId', 'doctorId', 'timeOffId', 'patientId', 'appointmentId', 'taxRuleId', 'serviceId', 'billId', 'allergyId', 'orderId', 'wardId', 'bedId']) {
   router.param(name, idParam);
 }
 
@@ -127,6 +131,7 @@ router.put('/appointments/:appointmentId/consultation', doctorOnly, putConsultat
 router.post('/appointments/:appointmentId/consultation/notes', doctorOnly, addConsultationNote);
 router.post('/appointments/:appointmentId/lab-orders', doctorOnly, orderFromVisit);
 router.post('/appointments/:appointmentId/lab-orders/:orderId/cancel', doctorOnly, cancelFromVisit);
+router.post('/appointments/:appointmentId/admission', doctorOnly, askForBed);
 
 // Tax rules and the price list, set up by the admin
 router.use(['/tax-rules', '/services'], requirePermission('billing:setup'));
@@ -138,13 +143,28 @@ router.post('/services', addService);
 router.patch('/services/:serviceId', editService);
 
 // Bills and refunds
-router.get('/billing-options', requirePermission('bill:create', 'pharmacy:dispense'), getBillingOptions);
+router.get('/billing-options', requirePermission('bill:create', 'pharmacy:dispense', 'admission:charge'), getBillingOptions);
 router.get('/bills', requirePermission('bill:view'), getBills);
 router.post('/bills', requirePermission('bill:create'), addBill);
 router.get('/bills/:billId', requirePermission('bill:view'), getOneBill);
 router.post('/bills/:billId/refund', requirePermission('bill:refund'), refund);
 
-// Pharmacy and laboratory
+// Money patients pay in advance
+router.get('/deposits', requirePermission('deposit:view'), getDeposits);
+router.get('/deposits/:patientId', requirePermission('deposit:view'), getPatientDeposit);
+router.post('/deposits/:patientId', requirePermission('deposit:view'), requirePermission('bill:create'), payInDeposit);
+router.post('/deposits/:patientId/give-back', requirePermission('deposit:view'), requirePermission('bill:refund'), payOutDeposit);
+
+// Wards and beds
+const wardSetup = requirePermission('ward:manage');
+router.get('/wards', requirePermission('ward:manage', 'admission:manage'), getWards);
+router.post('/wards', wardSetup, addWard);
+router.patch('/wards/:wardId', wardSetup, editWard);
+router.post('/wards/:wardId/beds', wardSetup, addWardBeds);
+router.patch('/beds/:bedId', wardSetup, editBed);
+
+// Hospital stays, pharmacy and laboratory
+router.use('/admissions', admissionRoutes);
 router.use('/pharmacy', pharmacyRoutes);
 router.use('/lab', labRoutes);
 

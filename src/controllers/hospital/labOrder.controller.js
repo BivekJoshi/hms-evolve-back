@@ -1,4 +1,4 @@
-import { cancelLabOrder, createLabOrder, getLabOrder, listLabOrders, orderAtDesk, payLabOrder } from '../../services/hospital/labOrder.service.js';
+import { cancelLabOrder, createLabOrder, getLabOrder, listLabOrders, orderAtDesk, payLabOrder, putOnStay } from '../../services/hospital/labOrder.service.js';
 import { assertArrived, findVisit, openVisit } from '../../services/hospital/visit.service.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 
@@ -22,6 +22,11 @@ export const addLabOrder = asyncHandler(async (req, res) => {
 export const pay = asyncHandler(async (req, res) => {
   const { bill, order } = await payLabOrder(req.user, orderId(req), req.body?.payment ?? {});
   res.status(201).json({ success: true, message: `Bill ${bill.billNo} paid`, bill, order });
+});
+
+/** POST /lab/orders/:id/put-on-stay — the patient was admitted since: it is paid with the stay. */
+export const payWithStay = asyncHandler(async (req, res) => {
+  res.status(200).json({ success: true, message: 'Added to the hospital stay', order: await putOnStay(req.user, orderId(req)) });
 });
 
 export const cancelOrder = asyncHandler(async (req, res) => {

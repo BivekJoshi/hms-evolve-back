@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { addLabOrder, cancelOrder, getLabOrders, getOneLabOrder, pay } from '../controllers/hospital/labOrder.controller.js';
+import { addLabOrder, cancelOrder, getLabOrders, getOneLabOrder, pay, payWithStay } from '../controllers/hospital/labOrder.controller.js';
 import { addLabTest, editLabTest, getLabTests, switchLabTest } from '../controllers/hospital/labTest.controller.js';
 import { addSamples, putResults, reject } from '../controllers/hospital/labWork.controller.js';
 import { requirePermission } from '../middleware/auth.js';
@@ -23,6 +23,7 @@ router.get('/orders/:orderId', requirePermission('lab:view'), getOneLabOrder);
 router.post('/orders', desk, addLabOrder);
 router.post('/orders/:orderId/cancel', desk, cancelOrder);
 router.post('/orders/:orderId/pay', requirePermission('lab:view'), requirePermission('bill:create'), pay);
+router.post('/orders/:orderId/put-on-stay', desk, requirePermission('admission:manage'), payWithStay);
 
 // Samples and results
 const bench = requirePermission('lab:work');

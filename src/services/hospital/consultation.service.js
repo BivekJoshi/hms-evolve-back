@@ -16,7 +16,7 @@ const MAX_MEDICINES = 30;
 const finished = () =>
   ApiError.conflict('This visit is finished and can no longer be changed. Add a note instead.', { code: 'VISIT_FINISHED' });
 
-function readMedicines(raw = []) {
+export function readMedicines(raw = []) {
   if (!Array.isArray(raw) || raw.length > MAX_MEDICINES) throw ApiError.badRequest(`Prescribe at most ${MAX_MEDICINES} medicines`);
   return raw.map((item, index) => {
     const medicine = item && typeof item === 'object' ? item : {};
@@ -37,14 +37,14 @@ function readMedicines(raw = []) {
 }
 
 /** Medicines picked from the list must be on this hospital's list. */
-async function assertListed(hospitalId, medicines) {
+export async function assertListed(hospitalId, medicines) {
   const ids = [...new Set(medicines.map((medicine) => medicine.medicineId).filter(Boolean))];
   if (ids.length && (await prisma.medicine.count({ where: { hospitalId, id: { in: ids } } })) !== ids.length) {
     throw ApiError.badRequest('A medicine on this prescription is no longer on the list. Choose it again.');
   }
 }
 
-function readNotes(body) {
+export function readNotes(body) {
   const note = (field, label) => readText(body, field, label, { maxLength: NOTE_LENGTH });
   let followUpOn = null;
   if (body.followUpOn) {
