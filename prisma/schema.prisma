@@ -1,0 +1,211 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/// SUPER_ADMIN runs the platform (reviews KYB) and belongs to no hospital.
+/// Every other role is a member of one hospital. Signup creates the hospital's ADMIN.
+enum Role {
+  SUPER_ADMIN
+  ADMIN
+  DOCTOR
+  NURSE
+  RECEPTIONIST
+  PHARMACIST
+  LAB_TECHNICIAN
+  ACCOUNTANT
+  STAFF
+}
+
+/// Hospital lifecycle. Hospital features stay locked until ACTIVE.
+enum HospitalStatus {
+  PENDING_KYB
+  KYB_SUBMITTED
+  ACTIVE
+  SUSPENDED
+}
+
+enum KybStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  SUBMITTED
+  APPROVED
+  REJECTED
+}
+
+enum HospitalType {
+  GENERAL
+  SPECIALTY
+  TEACHING
+  COMMUNITY
+  NURSING_HOME
+  POLYCLINIC
+  DIAGNOSTIC_CENTER
+}
+
+enum DocumentType {
+  REGISTRATION
+  HEALTH_LICENSE
+  PAN_VAT
+  ID_PROOF
+  BANK_PROOF
+  OTHER
+}
+
+model Hospital {
+  id           Int            @id @default(autoincrement())
+  name         String         @db.VarChar(255)
+  phone        String?        @db.VarChar(50)
+  status       HospitalStatus @default(PENDING_KYB)
+  activatedAt  DateTime?      @map("activated_at")
+  /// The subscription plan, chosen in the KYB wizard. Null until then.
+  planId       Int?           @map("plan_id")
+  billingCycle BillingCycle   @default(MONTHLY) @map("billing_cycle")
+  createdAt    DateTime       @default(now()) @map("created_at")
+  updatedAt    DateTime       @default(now()) @updatedAt @map("updated_at")
+
+  users        User[]
+  kyb          HospitalKyb?
+  documents    HospitalDocument[]
+  bankAccounts HospitalBankAccount[]
+  plan         Plan?                 @relation(fields: [planId], references: [id], onDelete: Restrict)
+
+  @@index([planId])
+  @@map("hospitals")
+}
+
+enum BillingCycle {
+  MONTHLY
+  YEARLY
+}
+
+/// A subscription tier. Platform admins manage these (/api/platform/plans);
+/// active ones are offered to hospitals in the KYB wizard. Turning a plan off
+/// stops offering it but leaves hospitals already on it alone. A plan in use
+/// can't be deleted.
+model Plan {
+  id           Int      @id @default(autoincrement())
+  code         String   @unique @db.VarChar(50)
+  name         String   @db.VarChar(120)
+  description  String?  @db.Text
+  priceMonthly Decimal  @default(0) @map("price_monthly") @db.Decimal(12, 2)
+  /// Null when the plan is not sold yearly.
+  priceYearly  Decimal? @map("price_yearly") @db.Decimal(12, 2)
+  currency     String   @default("NPR") @db.VarChar(10)
+  /// Staff accounts allowed. Null means no limit.
+  maxUsers     Int?     @map("max_users")
+  /// What the plan includes, as bullet points for the plan cards.
+  features     Json     @default("[]")
+  isActive     Boolean  @default(true) @map("is_active")
+  sortOrder    Int      @default(0) @map("sort_order")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at")
+
+  hospitals Hospital[]
+
+  @@index([isActive, sortOrder])
+  @@map("plans")
+}
+
+model User {
+  id         Int       @id @default(autoincrement())
+  hospitalId Int?      @map("hospital_id")
+  name       String    @db.VarChar(255)
+  /// Stored trimmed and lower-cased (see services/auth/user.service.js).
+  email      String    @unique @db.VarChar(255)
+  password   String    @db.VarChar(255)
+  phone      String?   @db.VarChar(50)
+  role       Role      @default(STAFF)
+  isActive   Boolean   @default(true) @map("is_active")
+  lastLogin  DateTime? @map("last_login")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  hospital   Hospital?     @relation(fields: [hospitalId], references: [id], onDelete: Cascade)
+  kybReviews HospitalKyb[] @relation("KybReviewedBy")
+
+  @@index([hospitalId])
+  @@map("users")
+}
+
+/// The hospital's verification dossier. Fields stay optional so the wizard can
+/// save part-way; services/hospital/kyb.service.js decides what submit requires.
+model HospitalKyb {
+  id         Int @id @default(autoincrement())
+  hospitalId Int @unique @map("hospital_id")
+
+  legalName      String?       @map("legal_name") @db.VarChar(255)
+  hospitalType   HospitalType? @map("hospital_type")
+  registrationNo String?       @map("registration_no") @db.VarChar(120)
+  licenseNo      String?       @map("license_no") @db.VarChar(120)
+  panVat         String?       @map("pan_vat") @db.VarChar(120)
+  bedCount       Int?          @map("bed_count")
+
+  country    String? @default("Nepal") @db.VarChar(120)
+  province   String? @db.VarChar(120)
+  city       String? @db.VarChar(120)
+  street     String? @db.VarChar(255)
+  postalCode String? @map("postal_code") @db.VarChar(30)
+
+  authorizedPersonName String? @map("authorized_person_name") @db.VarChar(255)
+  designation          String? @db.VarChar(120)
+  email                String? @db.VarChar(255)
+  phone                String? @db.VarChar(50)
+
+  status          KybStatus @default(NOT_STARTED)
+  submittedAt     DateTime? @map("submitted_at")
+  reviewedById    Int?      @map("reviewed_by_id")
+  reviewedAt      DateTime? @map("reviewed_at")
+  rejectionReason String?   @map("rejection_reason") @db.Text
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+
+  hospital   Hospital @relation(fields: [hospitalId], references: [id], onDelete: Cascade)
+  reviewedBy User?    @relation("KybReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([status])
+  @@map("hospital_kyb")
+}
+
+/// A bank account the hospital is paid into. Part of KYB, optional, several
+/// allowed. Exactly one is primary whenever any exist (kept so by kyb.service.js).
+model HospitalBankAccount {
+  id          Int      @id @default(autoincrement())
+  hospitalId  Int      @map("hospital_id")
+  bankName    String   @map("bank_name") @db.VarChar(255)
+  branch      String?  @db.VarChar(255)
+  accountName String   @map("account_name") @db.VarChar(255)
+  accountNo   String   @map("account_no") @db.VarChar(120)
+  isPrimary   Boolean  @default(false) @map("is_primary")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at")
+
+  hospital Hospital @relation(fields: [hospitalId], references: [id], onDelete: Cascade)
+
+  @@index([hospitalId])
+  @@map("hospital_bank_accounts")
+}
+
+/// A KYB file. Stored on private disk under UPLOAD_DIR and only ever served
+/// through an authenticated route: these are IDs and bank papers.
+model HospitalDocument {
+  id           Int          @id @default(autoincrement())
+  hospitalId   Int          @map("hospital_id")
+  type         DocumentType @default(OTHER)
+  storageKey   String       @map("storage_key") @db.VarChar(255)
+  fileName     String       @map("file_name") @db.VarChar(255)
+  mimeType     String       @map("mime_type") @db.VarChar(120)
+  sizeBytes    Int          @map("size_bytes")
+  uploadedById Int?         @map("uploaded_by_id")
+  createdAt    DateTime     @default(now()) @map("created_at")
+
+  hospital Hospital @relation(fields: [hospitalId], references: [id], onDelete: Cascade)
+
+  @@index([hospitalId, type])
+  @@map("hospital_documents")
+}

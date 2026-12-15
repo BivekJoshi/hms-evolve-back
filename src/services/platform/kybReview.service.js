@@ -1,0 +1,161 @@
+import { KybStatus } from '@prisma/client';
+import prisma from '../../lib/prisma.js';
+import {
+  bankAccountOrder,
+  hospitalPlanSelect,
+  publicBankAccountSelect,
+  publicDocumentSelect,
+  publicHospitalSelect,
+} from '../../lib/selects.js';
+import { ApiError } from '../../utils/ApiError.js';
+import { shapeKyb } from '../hospital/kyb.service.js';
+
+/**
+ * The platform side of KYB: the review queue, and the decisions that move a
+ * hospital to ACTIVE or send it back for changes.
+ */
+
+const MAX_REASON_LENGTH = 2000;
+
+/** Oldest submission first: whoever has waited longest is reviewed next. */
+const QUEUE_ORDER = {
+  SUBMITTED: [{ submittedAt: 'asc' }],
+  APPROVED: [{ reviewedAt: 'desc' }],
+  REJECTED: [{ reviewedAt: 'desc' }],
+};
+
+export async function listKybQueue({ status = 'SUBMITTED' } = {}) {
+  if (!Object.values(KybStatus).includes(status)) {
+    throw ApiError.badRequest('Unknown KYB status');
+  }
+
+  const [rows, counts] = await Promise.all([
+    prisma.hospitalKyb.findMany({
+      where: { status },
+      orderBy: QUEUE_ORDER[status] || [{ updatedAt: 'desc' }],
+      select: {
+        hospitalId: true,
+        legalName: true,
+        hospitalType: true,
+        city: true,
+        status: true,
+        submittedAt: true,
+        reviewedAt: true,
+        updatedAt: true,
+        hospital: { select: { name: true, status: true, billingCycle: true, plan: { select: { id: true, name: true } } } },
+      },
+    }),
+    prisma.hospitalKyb.groupBy({ by: ['status'], _count: { _all: true } }),
+  ]);
+
+  return {
+    rows,
+    counts: Object.fromEntries(counts.map((row) => [row.status, row._count._all])),
+  };
+}
+
+export async function getKybReview(hospitalId) {
+  const kyb = await prisma.hospitalKyb.findUnique({
+    where: { hospitalId: Number(hospitalId) },
+    include: {
+      hospital: {
+        select: {
+          ...publicHospitalSelect,
+          ...hospitalPlanSelect,
+          users: {
+            where: { role: 'ADMIN' },
+            select: { id: true, name: true, email: true },
+            orderBy: { createdAt: 'asc' },
+          },
+        },
+      },
+      reviewedBy: { select: { id: true, name: true } },
+    },
+  });
+  if (!kyb) throw ApiError.notFound('No verification found for this hospital');
+
+  const [documents, bankAccounts] = await Promise.all([
+    prisma.hospitalDocument.findMany({
+      where: { hospitalId: kyb.hospitalId },
+      select: publicDocumentSelect,
+      orderBy: { createdAt: 'asc' },
+    }),
+    prisma.hospitalBankAccount.findMany({
+      where: { hospitalId: kyb.hospitalId },
+      select: publicBankAccountSelect,
+      orderBy: bankAccountOrder,
+    }),
+  ]);
+
+  // The plan is shown with the dossier, not repeated inside `hospital`.
+  const { plan, billingCycle, ...hospital } = kyb.hospital;
+  return shapeKyb({ ...kyb, hospital }, documents, bankAccounts, { plan, billingCycle });
+}
+
+async function findSubmitted(hospitalId) {
+  const kyb = await prisma.hospitalKyb.findUnique({
+    where: { hospitalId: Number(hospitalId) },
+    select: { hospitalId: true, status: true },
+  });
+  if (!kyb) throw ApiError.notFound('No verification found for this hospital');
+  if (kyb.status !== 'SUBMITTED') {
+    throw ApiError.badRequest('Only a submitted verification can be reviewed', { code: 'KYB_NOT_SUBMITTED' });
+  }
+  return kyb;
+}
+
+/** Approve: dossier APPROVED and hospital ACTIVE together. */
+export async function approveKyb(hospitalId, reviewerId) {
+  const kyb = await findSubmitted(hospitalId);
+
+  // Hospitals subscribe to a plan; one that submitted before plans existed is sent back to choose.
+  const hospital = await prisma.hospital.findUnique({ where: { id: kyb.hospitalId }, select: { planId: true } });
+  if (!hospital?.planId) {
+    throw ApiError.badRequest('This hospital has not chosen a subscription plan. Send it back so it can choose one.', {
+      code: 'PLAN_REQUIRED',
+    });
+  }
+
+  const now = new Date();
+
+  await prisma.$transaction([
+    prisma.hospitalKyb.update({
+      where: { hospitalId: kyb.hospitalId },
+      data: { status: 'APPROVED', reviewedById: reviewerId, reviewedAt: now, rejectionReason: null },
+    }),
+    prisma.hospital.update({
+      where: { id: kyb.hospitalId },
+      data: { status: 'ACTIVE', activatedAt: now },
+    }),
+  ]);
+
+  return getKybReview(kyb.hospitalId);
+}
+
+/** Send back with a reason. The hospital returns to PENDING_KYB and can fix and resubmit. */
+export async function rejectKyb(hospitalId, reason, reviewerId) {
+  const cleanReason = typeof reason === 'string' ? reason.trim() : '';
+  if (!cleanReason) {
+    throw ApiError.badRequest('Say what needs to change, so the hospital knows what to fix');
+  }
+  if (cleanReason.length > MAX_REASON_LENGTH) {
+    throw ApiError.badRequest(`Keep the reason under ${MAX_REASON_LENGTH} characters`);
+  }
+
+  const kyb = await findSubmitted(hospitalId);
+
+  await prisma.$transaction([
+    prisma.hospitalKyb.update({
+      where: { hospitalId: kyb.hospitalId },
+      data: {
+        status: 'REJECTED',
+        reviewedById: reviewerId,
+        reviewedAt: new Date(),
+        rejectionReason: cleanReason,
+      },
+    }),
+    prisma.hospital.update({ where: { id: kyb.hospitalId }, data: { status: 'PENDING_KYB' } }),
+  ]);
+
+  return getKybReview(kyb.hospitalId);
+}

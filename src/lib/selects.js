@@ -1,0 +1,74 @@
+/**
+ * The fields of each model that are safe to send to the client.
+ * Shared so every endpoint answers with the same shape, and never a password.
+ */
+export const publicHospitalSelect = {
+  id: true,
+  name: true,
+  phone: true,
+  status: true,
+  activatedAt: true,
+  createdAt: true,
+};
+
+export const publicUserSelect = {
+  id: true,
+  hospitalId: true,
+  name: true,
+  email: true,
+  phone: true,
+  role: true,
+  isActive: true,
+  lastLogin: true,
+  createdAt: true,
+  updatedAt: true,
+};
+
+/** A user together with their hospital, as login and check-auth return it. */
+export const sessionUserSelect = {
+  ...publicUserSelect,
+  hospital: { select: publicHospitalSelect },
+};
+
+/** A KYB document's metadata. `storageKey` (where it sits on disk) stays server-side. */
+export const publicDocumentSelect = {
+  id: true,
+  type: true,
+  fileName: true,
+  mimeType: true,
+  sizeBytes: true,
+  createdAt: true,
+};
+
+export const publicBankAccountSelect = {
+  id: true,
+  bankName: true,
+  branch: true,
+  accountName: true,
+  accountNo: true,
+  isPrimary: true,
+  createdAt: true,
+};
+
+/**
+ * A hospital's plan as its KYB shows it. Prices are Decimals here: send the row
+ * through toPlan() (services/platform/plan.service.js) first.
+ */
+export const planSummarySelect = {
+  id: true,
+  code: true,
+  name: true,
+  priceMonthly: true,
+  priceYearly: true,
+  currency: true,
+  isActive: true,
+};
+
+/** The plan fields of a hospital, for shapeKyb(). */
+export const hospitalPlanSelect = {
+  billingCycle: true,
+  plan: { select: planSummarySelect },
+};
+
+/** Primary first, then in the order they were added. */
+export const bankAccountOrder = [{ isPrimary: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }];
