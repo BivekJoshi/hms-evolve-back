@@ -73,18 +73,21 @@ model Hospital {
   createdAt     DateTime       @default(now()) @map("created_at")
   updatedAt     DateTime       @default(now()) @updatedAt @map("updated_at")
 
-  users        User[]
-  kyb          HospitalKyb?
-  documents    HospitalDocument[]
-  bankAccounts HospitalBankAccount[]
-  plan         Plan?                 @relation(fields: [planId], references: [id], onDelete: Restrict)
-  departments  Department[]
-  patients     Patient[]
-  appointments Appointment[]
-  taxRules     TaxRule[]
-  services     Service[]
-  bills        Bill[]
-  refunds      Refund[]
+  users         User[]
+  kyb           HospitalKyb?
+  documents     HospitalDocument[]
+  bankAccounts  HospitalBankAccount[]
+  plan          Plan?                 @relation(fields: [planId], references: [id], onDelete: Restrict)
+  departments   Department[]
+  patients      Patient[]
+  appointments  Appointment[]
+  taxRules      TaxRule[]
+  services      Service[]
+  bills         Bill[]
+  refunds       Refund[]
+  consultations Consultation[]
+  vitalSigns    VitalSigns[]
+  allergies     Allergy[]
 
   @@index([planId])
   @@map("hospitals")
@@ -137,16 +140,21 @@ model User {
   createdAt  DateTime  @default(now()) @map("created_at")
   updatedAt  DateTime  @default(now()) @updatedAt @map("updated_at")
 
-  hospital      Hospital?           @relation(fields: [hospitalId], references: [id], onDelete: Cascade)
-  kybReviews    HospitalKyb[]       @relation("KybReviewedBy")
-  sessions      Session[]
-  passwordReset PasswordResetToken?
-  doctorProfile DoctorProfile?
-  appointments  Appointment[]       @relation("AppointmentDoctor")
-  bookings      Appointment[]       @relation("AppointmentBookedBy")
-  checkIns      Appointment[]       @relation("AppointmentCheckedInBy")
-  bills         Bill[]
-  refunds       Refund[]
+  hospital         Hospital?           @relation(fields: [hospitalId], references: [id], onDelete: Cascade)
+  kybReviews       HospitalKyb[]       @relation("KybReviewedBy")
+  sessions         Session[]
+  passwordReset    PasswordResetToken?
+  doctorProfile    DoctorProfile?
+  appointments     Appointment[]       @relation("AppointmentDoctor")
+  bookings         Appointment[]       @relation("AppointmentBookedBy")
+  checkIns         Appointment[]       @relation("AppointmentCheckedInBy")
+  bills            Bill[]
+  refunds          Refund[]
+  consultations    Consultation[]
+  vitalSigns       VitalSigns[]
+  allergiesAdded   Allergy[]           @relation("AllergyAddedBy")
+  allergiesRemoved Allergy[]           @relation("AllergyRemovedBy")
+  visitNotes       ConsultationNote[]
 
   @@index([hospitalId])
   @@map("users")
@@ -340,21 +348,27 @@ enum Gender {
 }
 
 model Patient {
-  id          Int       @id @default(autoincrement())
-  hospitalId  Int       @map("hospital_id")
+  id                 Int       @id @default(autoincrement())
+  hospitalId         Int       @map("hospital_id")
   /// The number on the patient's card: 1, 2, 3… within the hospital.
-  patientNo   Int       @map("patient_no")
-  name        String    @db.VarChar(255)
-  gender      Gender
-  phone       String?   @db.VarChar(50)
-  dateOfBirth DateTime? @map("date_of_birth") @db.Date
-  address     String?   @db.VarChar(255)
-  createdAt   DateTime  @default(now()) @map("created_at")
-  updatedAt   DateTime  @default(now()) @updatedAt @map("updated_at")
+  patientNo          Int       @map("patient_no")
+  name               String    @db.VarChar(255)
+  gender             Gender
+  phone              String?   @db.VarChar(50)
+  dateOfBirth        DateTime? @map("date_of_birth") @db.Date
+  address            String?   @db.VarChar(255)
+  /// When someone last asked about allergies. Null = not asked yet, which is not
+  /// the same as having none.
+  allergiesCheckedAt DateTime? @map("allergies_checked_at")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @default(now()) @updatedAt @map("updated_at")
 
-  hospital     Hospital      @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
-  appointments Appointment[]
-  bills        Bill[]
+  hospital      Hospital       @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  appointments  Appointment[]
+  bills         Bill[]
+  consultations Consultation[]
+  vitalSigns    VitalSigns[]
+  allergies     Allergy[]
 
   @@unique([hospitalId, patientNo])
   @@index([hospitalId, phone])
@@ -402,14 +416,16 @@ model Appointment {
   createdAt     DateTime @default(now()) @map("created_at")
   updatedAt     DateTime @default(now()) @updatedAt @map("updated_at")
 
-  hospital    Hospital    @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
-  patient     Patient     @relation(fields: [patientId], references: [id], onDelete: Restrict)
-  doctor      User        @relation("AppointmentDoctor", fields: [doctorId], references: [id], onDelete: Restrict)
-  department  Department? @relation(fields: [departmentId], references: [id], onDelete: Restrict)
-  bookedBy    User?       @relation("AppointmentBookedBy", fields: [bookedById], references: [id], onDelete: SetNull)
-  checkedInBy User?       @relation("AppointmentCheckedInBy", fields: [checkedInById], references: [id], onDelete: SetNull)
-  paidBill    Bill?       @relation("AppointmentPayment", fields: [paidBillId], references: [id], onDelete: Restrict)
-  bills       Bill[]      @relation("AppointmentBills")
+  hospital     Hospital      @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  patient      Patient       @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  doctor       User          @relation("AppointmentDoctor", fields: [doctorId], references: [id], onDelete: Restrict)
+  department   Department?   @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  bookedBy     User?         @relation("AppointmentBookedBy", fields: [bookedById], references: [id], onDelete: SetNull)
+  checkedInBy  User?         @relation("AppointmentCheckedInBy", fields: [checkedInById], references: [id], onDelete: SetNull)
+  paidBill     Bill?         @relation("AppointmentPayment", fields: [paidBillId], references: [id], onDelete: Restrict)
+  bills        Bill[]        @relation("AppointmentBills")
+  consultation Consultation?
+  vitalSigns   VitalSigns[]
 
   @@unique([hospitalId, bookingCode])
   @@unique([doctorId, tokenDay, tokenNo])
@@ -564,4 +580,125 @@ model Refund {
 
   @@index([hospitalId, createdAt])
   @@map("refunds")
+}
+
+// -----------------------------------------------------------------------------
+// Medical records of a visit. What was written stays: readings and later notes
+// are only added, and a finished consultation is locked. Triggers in the
+// migration enforce it.
+// -----------------------------------------------------------------------------
+
+/// One set of readings. A correction is a new set; the earlier one stays on record.
+model VitalSigns {
+  id            Int      @id @default(autoincrement())
+  hospitalId    Int      @map("hospital_id")
+  patientId     Int      @map("patient_id")
+  appointmentId Int      @map("appointment_id")
+  /// mmHg
+  systolic      Int?
+  diastolic     Int?
+  /// Beats a minute
+  pulse         Int?
+  /// °F
+  temperature   Decimal? @db.Decimal(4, 1)
+  /// Oxygen saturation, %
+  oxygen        Int?
+  /// kg
+  weight        Decimal? @db.Decimal(5, 1)
+  recordedById  Int      @map("recorded_by_id")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  hospital    Hospital    @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  patient     Patient     @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  appointment Appointment @relation(fields: [appointmentId], references: [id], onDelete: Restrict)
+  recordedBy  User        @relation(fields: [recordedById], references: [id], onDelete: Restrict)
+
+  @@index([appointmentId])
+  @@index([patientId])
+  @@map("vital_signs")
+}
+
+/// What a patient must not be given. Removing one only marks it, with who did.
+model Allergy {
+  id          Int       @id @default(autoincrement())
+  hospitalId  Int       @map("hospital_id")
+  patientId   Int       @map("patient_id")
+  substance   String    @db.VarChar(120)
+  reaction    String?   @db.VarChar(255)
+  addedById   Int       @map("added_by_id")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  removedById Int?      @map("removed_by_id")
+  removedAt   DateTime? @map("removed_at")
+
+  hospital  Hospital @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  patient   Patient  @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  addedBy   User     @relation("AllergyAddedBy", fields: [addedById], references: [id], onDelete: Restrict)
+  removedBy User?    @relation("AllergyRemovedBy", fields: [removedById], references: [id], onDelete: Restrict)
+
+  @@index([patientId])
+  @@map("allergies")
+}
+
+/// What the doctor wrote about one visit. A draft until finishedAt is set.
+model Consultation {
+  id            Int       @id @default(autoincrement())
+  hospitalId    Int       @map("hospital_id")
+  patientId     Int       @map("patient_id")
+  appointmentId Int       @unique @map("appointment_id")
+  doctorId      Int       @map("doctor_id")
+  complaint     String?   @db.Text
+  findings      String?   @db.Text
+  diagnosis     String?   @db.Text
+  advice        String?   @db.Text
+  followUpOn    DateTime? @map("follow_up_on") @db.Date
+  /// Goes up with every save, so an old window can't overwrite newer notes.
+  version       Int       @default(1)
+  /// Which open window saved last. If its reply got lost, that window may save
+  /// again; any other has to start from the latest notes.
+  editor        String?   @db.VarChar(64)
+  finishedAt    DateTime? @map("finished_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  hospital    Hospital             @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  patient     Patient              @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  appointment Appointment          @relation(fields: [appointmentId], references: [id], onDelete: Restrict)
+  doctor      User                 @relation(fields: [doctorId], references: [id], onDelete: Restrict)
+  medicines   PrescribedMedicine[]
+  notes       ConsultationNote[]
+
+  @@index([patientId, finishedAt])
+  @@map("consultations")
+}
+
+/// One line of the prescription, in the doctor's order.
+model PrescribedMedicine {
+  id             Int     @id @default(autoincrement())
+  consultationId Int     @map("consultation_id")
+  position       Int
+  name           String  @db.VarChar(200)
+  dose           String? @db.VarChar(100)
+  frequency      String? @db.VarChar(100)
+  duration       String? @db.VarChar(100)
+  instructions   String? @db.VarChar(255)
+
+  consultation Consultation @relation(fields: [consultationId], references: [id], onDelete: Restrict)
+
+  @@unique([consultationId, position])
+  @@map("prescribed_medicines")
+}
+
+/// Added after a consultation was finished: a correction or something new.
+model ConsultationNote {
+  id             Int      @id @default(autoincrement())
+  consultationId Int      @map("consultation_id")
+  text           String   @db.Text
+  writtenById    Int      @map("written_by_id")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  consultation Consultation @relation(fields: [consultationId], references: [id], onDelete: Restrict)
+  writtenBy    User         @relation(fields: [writtenById], references: [id], onDelete: Restrict)
+
+  @@index([consultationId])
+  @@map("consultation_notes")
 }

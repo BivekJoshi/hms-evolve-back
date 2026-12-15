@@ -36,6 +36,14 @@ import {
 } from '../controllers/hospital/kyb.controller.js';
 import { addPatient, editPatient, getOnePatient, getPatients } from '../controllers/hospital/patient.controller.js';
 import { addStaff, editStaff, getStaff } from '../controllers/hospital/staff.controller.js';
+import {
+  addConsultationNote,
+  addPatientAllergy,
+  addVitals,
+  deletePatientAllergy,
+  getVisit,
+  putConsultation,
+} from '../controllers/hospital/visit.controller.js';
 import { requireAuth, requireHospital, requirePermission } from '../middleware/auth.js';
 import { idParam } from '../middleware/idParam.js';
 import { kybGate } from '../middleware/kybGate.js';
@@ -45,7 +53,7 @@ import { receiveDocument } from '../middleware/upload.js';
 const router = Router();
 
 router.use(requireAuth, requireHospital);
-for (const name of ['documentId', 'accountId', 'staffId', 'departmentId', 'doctorId', 'timeOffId', 'patientId', 'appointmentId', 'taxRuleId', 'serviceId', 'billId']) {
+for (const name of ['documentId', 'accountId', 'staffId', 'departmentId', 'doctorId', 'timeOffId', 'patientId', 'appointmentId', 'taxRuleId', 'serviceId', 'billId', 'allergyId']) {
   router.param(name, idParam);
 }
 
@@ -104,6 +112,16 @@ router.post('/appointments/:appointmentId/cancel', bookingDesk, cancel);
 router.post('/appointments/:appointmentId/no-show', bookingDesk, noShow);
 router.post('/appointments/:appointmentId/check-in', requirePermission('appointment:check-in'), checkInPatient);
 router.post('/appointments/:appointmentId/complete', requirePermission('appointment:complete'), complete);
+
+// The medical side of a visit: readings and allergies for nurses and doctors, the rest for the doctor
+const bedside = requirePermission('vitals:record');
+const doctorOnly = requirePermission('consultation:write');
+router.get('/appointments/:appointmentId/visit', bedside, getVisit);
+router.post('/appointments/:appointmentId/vitals', bedside, addVitals);
+router.post('/appointments/:appointmentId/allergies', bedside, addPatientAllergy);
+router.delete('/appointments/:appointmentId/allergies/:allergyId', bedside, deletePatientAllergy);
+router.put('/appointments/:appointmentId/consultation', doctorOnly, putConsultation);
+router.post('/appointments/:appointmentId/consultation/notes', doctorOnly, addConsultationNote);
 
 // Tax rules and the price list, set up by the admin
 router.use(['/tax-rules', '/services'], requirePermission('billing:setup'));

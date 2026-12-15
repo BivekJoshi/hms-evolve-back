@@ -20,7 +20,7 @@ import { freeSlots } from './slot.service.js';
  */
 
 /** Everything the ticket shows, so no screen needs a second request for it. */
-export function toAppointment({ patient, doctor, paidBill, hospital, ...appointment }) {
+export function toAppointment({ patient, doctor, paidBill, hospital, consultation, ...appointment }) {
   const consultationFee = Number(doctor.doctorProfile?.consultationFee ?? 0);
   // Patients pay before they are seen: until then there is no check-in.
   const paymentDue = appointment.status === 'BOOKED' && !paidBill && consultationFee > 0;
@@ -32,6 +32,8 @@ export function toAppointment({ patient, doctor, paidBill, hospital, ...appointm
     amountDue: paymentDue
       ? calculateBill([{ kind: 'CONSULTATION', quantity: 1, unitPrice: consultationFee }], hospital.taxRules).total
       : 0,
+    visitStarted: Boolean(consultation),
+    followUpOn: consultation?.finishedAt ? fromDateColumn(consultation.followUpOn) : null,
     patient: { ...patient, dateOfBirth: fromDateColumn(patient.dateOfBirth) },
     doctor: { id: doctor.id, name: doctor.name, specialty: doctor.doctorProfile?.specialty ?? null },
   };
@@ -189,12 +191,32 @@ export async function rescheduleAppointment(user, id, body) {
   return change(user, id, { from: ['BOOKED'], data, write: (update) => writeToTimetable(doctor.id, update) });
 }
 
-export function cancelAppointment(user, id, body) {
-  const cancelReason = readText(body, 'reason', 'Reason', { maxLength: 255 });
-  return change(user, id, { from: ['BOOKED', 'CHECKED_IN'], data: { status: 'CANCELLED', cancelReason } });
+/**
+ * End an appointment from outside the visit. Not once the doctor has begun
+ * writing: then the visit ends when the doctor finishes it. Locking the
+ * appointment first makes a doctor saving at this moment, and this, take turns.
+ */
+async function endWithoutVisit(user, id, { from, data }) {
+  const write = (update) =>
+    prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM appointments WHERE id = ${id} FOR UPDATE`;
+      if (await tx.consultation.count({ where: { appointmentId: id, finishedAt: null } })) {
+        throw ApiError.conflict('The doctor has started this visit and will finish it.', { code: 'VISIT_STARTED' });
+      }
+      return update(tx);
+    });
+  await findAppointment(user, { id });
+  return change(user, id, { from, data, write });
 }
 
-export const completeAppointment = (user, id) => change(user, id, { from: ['CHECKED_IN'], data: { status: 'COMPLETED' } });
+export function cancelAppointment(user, id, body) {
+  const cancelReason = readText(body, 'reason', 'Reason', { maxLength: 255 });
+  return endWithoutVisit(user, id, { from: ['BOOKED', 'CHECKED_IN'], data: { status: 'CANCELLED', cancelReason } });
+}
+
+/** Seen, for a visit whose notes are not kept here. A doctor who writes them finishes the consultation instead. */
+export const completeAppointment = (user, id) =>
+  endWithoutVisit(user, id, { from: ['CHECKED_IN'], data: { status: 'COMPLETED' } });
 
 /** The patient didn't come. Only once their time has started. */
 export async function markNoShow(user, id) {

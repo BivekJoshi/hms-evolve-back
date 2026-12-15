@@ -117,8 +117,44 @@ export const appointmentSelect = {
   doctor: { select: { id: true, name: true, doctorProfile: { select: { specialty: true, consultationFee: true } } } },
   department: { select: { id: true, name: true } },
   paidBill: { select: { id: true, billNo: true, total: true } },
+  // Only how far the visit is and when to come back, never what was written.
+  consultation: { select: { finishedAt: true, followUpOn: true } },
   // To tell the patient what they will pay, tax included.
   hospital: { select: { taxRules: { where: { isActive: true }, select: { name: true, ratePercent: true, appliesTo: true } } } },
+};
+
+export const vitalsSelect = {
+  id: true,
+  systolic: true,
+  diastolic: true,
+  pulse: true,
+  temperature: true,
+  oxygen: true,
+  weight: true,
+  createdAt: true,
+  recordedBy: { select: { name: true } },
+};
+
+/** What the doctor wrote about a visit, for toConsultation() (services/hospital/consultation.service.js). */
+export const consultationSelect = {
+  id: true,
+  appointmentId: true,
+  complaint: true,
+  findings: true,
+  diagnosis: true,
+  advice: true,
+  followUpOn: true,
+  version: true,
+  finishedAt: true,
+  doctor: { select: { id: true, name: true } },
+  medicines: {
+    select: { name: true, dose: true, frequency: true, duration: true, instructions: true },
+    orderBy: { position: 'asc' },
+  },
+  notes: {
+    select: { id: true, text: true, createdAt: true, writtenBy: { select: { name: true } } },
+    orderBy: { id: 'asc' },
+  },
 };
 
 /** A bill as its receipt shows it, for toBill() (services/hospital/bill.service.js). */

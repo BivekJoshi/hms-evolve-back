@@ -25,9 +25,11 @@ const ROLE_PERMISSIONS = {
     'bill:refund',
     'billing:setup', // price list and tax rules
   ],
-  // A doctor sees and completes only their own appointments (appointment.service.js).
-  DOCTOR: ['dashboard:view', 'appointment:view', 'appointment:complete'],
-  NURSE: ['dashboard:view', 'appointment:view'],
+  // A doctor sees only their own appointments (appointment.service.js), and so
+  // only the medical records of patients who come to them. Nobody else reads
+  // consultations: not the front desk, and not the hospital's admin.
+  DOCTOR: ['dashboard:view', 'appointment:view', 'appointment:complete', 'vitals:record', 'consultation:write'],
+  NURSE: ['dashboard:view', 'appointment:view', 'vitals:record'], // and allergies
   RECEPTIONIST: [
     'dashboard:view',
     'doctor:view',

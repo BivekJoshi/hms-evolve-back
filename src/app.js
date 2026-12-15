@@ -16,6 +16,11 @@ app.use(refuseOtherSites);
 app.use(cookieParser());
 app.use(express.json({ limit: '1mb' }));
 
+// Answers hold patients' details: a shared computer's browser must not keep copies.
+app.use('/api', (req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  next();
+});
 app.use('/api', routes);
 
 app.use(notFound);
