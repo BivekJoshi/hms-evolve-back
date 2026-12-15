@@ -9,54 +9,54 @@ export const notFound = (req, res, next) => {
 };
 
 /**
- * Central error handler. Turns thrown errors, including known Prisma errors,
- * into a consistent `{ success: false, message }` JSON response.
+ * The status and message for an error we expect, or null for anything else.
+ * Only messages written for the user come from here: ours, and those Express
+ * marks with `expose`.
  */
+function describeExpected(err) {
+  if (err.type === 'entity.parse.failed') return [400, 'Request body is not valid JSON'];
+  if (err instanceof ApiError || err.expose === true) return [err.statusCode || err.status || 500, err.message];
+
+  if (err instanceof multer.MulterError) {
+    return err.code === 'LIMIT_FILE_SIZE'
+      ? [400, `The file is larger than ${env.uploads.maxFileMb} MB. Upload a smaller file.`]
+      : [400, 'Upload one file at a time, in the "file" field'];
+  }
+
+  if (err instanceof Prisma.PrismaClientKnownRequestError) {
+    if (err.code === 'P2002') {
+      const target = err.meta?.target;
+      const fields = (Array.isArray(target) ? target : [target]).filter(Boolean).join(', ');
+      return [409, fields ? `A record with this ${fields} already exists` : 'This record already exists'];
+    }
+    if (err.code === 'P2003') return [409, 'This is still linked to other records'];
+    if (err.code === 'P2025') return [404, 'Resource not found'];
+  }
+  return null;
+}
+
+/**
+ * The answer for an error nobody planned for. Its own message may hold file
+ * paths or database details, so it goes to the log and never to the client.
+ */
+function describeUnexpected(err) {
+  if (err instanceof Prisma.PrismaClientValidationError) return [400, 'Invalid data provided'];
+  const status = err.statusCode || err.status || 500;
+  if (status === 404) return [404, 'Not found'];
+  return status < 500 ? [status, 'This request could not be processed'] : [500, 'Internal Server Error'];
+}
+
+/** Central error handler: every error leaves as `{ success: false, message, code? }`. */
 // eslint-disable-next-line no-unused-vars
 export const errorHandler = (err, req, res, next) => {
-  let statusCode = err.statusCode || err.status || 500;
-  let message = err.message || 'Internal Server Error';
-  const details = err.details && typeof err.details === 'object' ? err.details : {};
+  const expected = describeExpected(err);
+  if (!expected) console.error(err);
 
-  if (err.type === 'entity.parse.failed') {
-    statusCode = 400;
-    message = 'Request body is not valid JSON';
-  } else if (err instanceof multer.MulterError) {
-    statusCode = 400;
-    message =
-      err.code === 'LIMIT_FILE_SIZE'
-        ? `The file is larger than ${env.uploads.maxFileMb} MB. Upload a smaller file.`
-        : 'Upload one file at a time, in the "file" field';
-  } else if (err instanceof Prisma.PrismaClientKnownRequestError) {
-    switch (err.code) {
-      case 'P2002': {
-        const target = err.meta?.target;
-        const fields = (Array.isArray(target) ? target : [target]).filter(Boolean).join(', ');
-        statusCode = 409;
-        message = fields ? `A record with this ${fields} already exists` : 'This record already exists';
-        break;
-      }
-      case 'P2025':
-        statusCode = 404;
-        message = 'Resource not found';
-        break;
-      default:
-        statusCode = 400;
-    }
-  } else if (err instanceof Prisma.PrismaClientValidationError) {
-    statusCode = 400;
-    message = 'Invalid data provided';
-  }
-
-  if (statusCode >= 500) {
-    console.error(err);
-    if (env.isProd) message = 'Internal Server Error';
-  }
-
+  const [statusCode, message] = expected ?? describeUnexpected(err);
   res.status(statusCode).json({
     success: false,
     message,
-    ...details,
-    ...(env.isProd ? {} : { stack: err.stack }),
+    ...(err instanceof ApiError ? err.details : {}),
+    ...(env.isDev && !expected ? { stack: err.stack } : {}),
   });
 };

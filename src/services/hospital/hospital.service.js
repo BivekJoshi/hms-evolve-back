@@ -1,6 +1,5 @@
 import prisma from '../../lib/prisma.js';
 import { hospitalPlanSelect, publicHospitalSelect, sessionUserSelect } from '../../lib/selects.js';
-import { normalizeEmail } from '../auth/user.service.js';
 import { toPlan } from '../platform/plan.service.js';
 
 /**
@@ -18,7 +17,7 @@ export async function registerHospital({ hospitalName, hospitalPhone, adminName,
           create: {
             legalName: hospitalName,
             authorizedPersonName: adminName,
-            email: normalizeEmail(email),
+            email,
             phone: hospitalPhone,
           },
         },
@@ -29,7 +28,7 @@ export async function registerHospital({ hospitalName, hospitalPhone, adminName,
     return tx.user.create({
       data: {
         name: adminName,
-        email: normalizeEmail(email),
+        email,
         password: hashedPassword,
         role: 'ADMIN',
         hospitalId: hospital.id,

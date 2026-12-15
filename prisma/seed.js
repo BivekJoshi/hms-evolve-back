@@ -1,6 +1,6 @@
-import bcryptjs from 'bcryptjs';
 import { PrismaClient } from '@prisma/client';
 import { env } from '../src/config/env.js';
+import { hashPassword } from '../src/utils/password.js';
 import { assertPasswordRules } from '../src/utils/passwordRules.js';
 
 /**
@@ -33,7 +33,7 @@ async function main() {
     data: {
       name: superAdminName,
       email,
-      password: await bcryptjs.hash(superAdminPassword, 10),
+      password: await hashPassword(superAdminPassword),
       role: 'SUPER_ADMIN',
     },
   });

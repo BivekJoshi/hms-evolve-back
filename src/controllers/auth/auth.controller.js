@@ -1,97 +1,70 @@
-import bcryptjs from 'bcryptjs';
-
-import {
-  findSessionUser,
-  findUserByEmail,
-  toSession,
-  updateLoginState,
-} from '../../services/auth/user.service.js';
-import { registerHospital } from '../../services/hospital/hospital.service.js';
+import { changePassword, signIn, signUp, updateProfile } from '../../services/auth/auth.service.js';
+import { requestPasswordReset, resetPassword } from '../../services/auth/passwordReset.service.js';
+import { endSession } from '../../services/auth/session.service.js';
+import { toSession } from '../../services/auth/user.service.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
-import { ApiError } from '../../utils/ApiError.js';
-import { assertPasswordRules } from '../../utils/passwordRules.js';
-import { clearAuthCookie, generateTokenAndSetCookie } from '../../utils/token.js';
+import { readEmail } from '../../utils/readBody.js';
+import { clearSessionCookie, readSessionId, setSessionCookie } from '../../utils/token.js';
 
-const SALT_ROUNDS = 10;
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-// Compared against when the email is not registered, so a wrong email takes as
-// long as a wrong password and response timing doesn't reveal who has an account.
-const DUMMY_HASH = bcryptjs.hashSync('hms-evolve-timing-placeholder', SALT_ROUNDS);
-
-const asText = (value) => (typeof value === 'string' ? value.trim() : '');
-
-/**
- * POST /api/auth/signup
- * Registers a hospital and its first admin, and signs the admin in. The hospital
- * starts PENDING_KYB: the next step is verification. Staff accounts are not
- * self-service; a hospital admin will add them.
- */
+/** POST /api/auth/signup — registers a hospital and signs its first admin in. */
 export const signup = asyncHandler(async (req, res) => {
-  const { hospitalName, hospitalPhone, name, email, password } = req.body || {};
-
-  const cleanHospitalName = asText(hospitalName);
-  const cleanHospitalPhone = asText(hospitalPhone);
-  const cleanName = asText(name);
-  const cleanEmail = asText(email);
-
-  if (!cleanHospitalName) throw ApiError.badRequest('Enter the hospital name');
-  if (cleanHospitalName.length > 255) throw ApiError.badRequest('Hospital name must be 255 characters or fewer');
-  if (cleanHospitalPhone.length > 50) throw ApiError.badRequest('Phone number must be 50 characters or fewer');
-  if (!cleanName) throw ApiError.badRequest('Enter your full name');
-  if (cleanName.length > 255) throw ApiError.badRequest('Name must be 255 characters or fewer');
-  if (!EMAIL_PATTERN.test(cleanEmail)) throw ApiError.badRequest('Enter a valid email address');
-  assertPasswordRules(password);
-
-  if (await findUserByEmail(cleanEmail)) {
-    throw ApiError.conflict('An account with this email already exists');
-  }
-
-  const sessionUser = await registerHospital({
-    hospitalName: cleanHospitalName,
-    hospitalPhone: cleanHospitalPhone || null,
-    adminName: cleanName,
-    email: cleanEmail,
-    hashedPassword: await bcryptjs.hash(password, SALT_ROUNDS),
-  });
-
-  generateTokenAndSetCookie(res, sessionUser.id);
+  const { user, session } = await signUp(req.body || {});
+  setSessionCookie(res, session);
   res.status(201).json({
     success: true,
-    message: `${cleanHospitalName} is registered. Complete verification to start using HMS Evolve.`,
-    ...toSession(sessionUser),
-    nextStep: 'KYB',
+    message: `${user.hospital.name} is registered. Complete verification to start using HMS Evolve.`,
+    ...toSession(user),
   });
 });
 
 /** POST /api/auth/login */
 export const login = asyncHandler(async (req, res) => {
-  const { email, password } = req.body || {};
-  if (!asText(email) || typeof password !== 'string' || !password) {
-    throw ApiError.badRequest('Email and password are required');
-  }
-
-  const user = await findUserByEmail(email);
-  const passwordMatches = await bcryptjs.compare(password, user?.password || DUMMY_HASH);
-
-  if (!user || !passwordMatches) throw ApiError.unauthorized('Invalid email or password');
-  if (!user.isActive) throw ApiError.forbidden('This account has been deactivated');
-
-  const sessionUser = await updateLoginState(user.id);
-  generateTokenAndSetCookie(res, user.id);
-
-  res.status(200).json({ success: true, message: 'Logged in successfully', ...toSession(sessionUser) });
+  const { user, session } = await signIn(req.body || {});
+  setSessionCookie(res, session);
+  res.status(200).json({ success: true, message: 'Logged in successfully', ...toSession(user) });
 });
 
-/** POST /api/auth/logout */
+/** POST /api/auth/logout — works with an expired session too. */
 export const logout = asyncHandler(async (req, res) => {
-  clearAuthCookie(res);
+  const sessionId = readSessionId(req);
+  if (sessionId) await endSession(sessionId);
+  clearSessionCookie(res);
   res.status(200).json({ success: true, message: 'Logged out successfully' });
 });
 
-/** GET /api/auth/check-auth — the signed-in user and their hospital. */
-export const checkAuth = asyncHandler(async (req, res) => {
-  const sessionUser = await findSessionUser(req.userId);
-  if (!sessionUser) throw ApiError.unauthorized('User not found');
-  res.status(200).json({ success: true, ...toSession(sessionUser) });
+/** GET /api/auth/check-auth — the signed-in user, their hospital and permissions, as requireAuth loaded them. */
+export const checkAuth = (req, res) => {
+  res.status(200).json({ success: true, ...toSession({ ...req.user, hospital: req.hospital }) });
+};
+
+/** PATCH /api/auth/me */
+export const updateMe = asyncHandler(async (req, res) => {
+  const user = await updateProfile(req.userId, req.body || {});
+  res.status(200).json({ success: true, message: 'Profile updated', ...toSession(user) });
+});
+
+/** POST /api/auth/change-password */
+export const changeMyPassword = asyncHandler(async (req, res) => {
+  await changePassword(req.userId, req.sessionId, req.body || {});
+  res.status(200).json({ success: true, message: 'Password changed. Your other devices have been signed out.' });
+});
+
+/**
+ * POST /api/auth/forgot-password — the same answer, equally fast, whether or not
+ * the address has an account, so it can't be used to find out who does. The work
+ * is therefore not waited for.
+ */
+export const forgotPassword = asyncHandler(async (req, res) => {
+  requestPasswordReset(readEmail(req.body || {})).catch((error) => console.error('Password reset failed:', error));
+  res.status(200).json({
+    success: true,
+    message: 'If that email belongs to an account, a reset link is on its way.',
+  });
+});
+
+/** POST /api/auth/reset-password */
+export const resetMyPassword = asyncHandler(async (req, res) => {
+  await resetPassword(req.body || {});
+  clearSessionCookie(res);
+  res.status(200).json({ success: true, message: 'Password changed. Sign in with your new password.' });
 });

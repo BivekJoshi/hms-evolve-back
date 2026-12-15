@@ -1,37 +1,18 @@
+import { permissionsOf } from '../../config/permissions.js';
 import prisma from '../../lib/prisma.js';
-import { publicUserSelect, sessionUserSelect } from '../../lib/selects.js';
+import { sessionUserSelect } from '../../lib/selects.js';
 
-export const normalizeEmail = (email) => String(email ?? '').trim().toLowerCase();
+/** Includes the password hash. For checking a password only; never return it. Emails are stored lower-cased. */
+export const findUserByEmail = (email) => prisma.user.findUnique({ where: { email } });
 
-/** Includes the password hash. For sign-in checks only; never return it. */
-export function findUserByEmail(email) {
-  return prisma.user.findUnique({ where: { email: normalizeEmail(email) } });
-}
-
-/** The user with their hospital, or null. */
-export function findSessionUser(id) {
-  return prisma.user.findUnique({ where: { id: Number(id) }, select: sessionUserSelect });
-}
-
-export function updateLoginState(id) {
-  return prisma.user.update({
-    where: { id },
-    data: { lastLogin: new Date() },
-    select: sessionUserSelect,
-  });
+export function updateUser(id, data) {
+  return prisma.user.update({ where: { id }, data, select: sessionUserSelect });
 }
 
 /**
- * Split a session user into what the client gets: `{ user, hospital, requiresKyb }`.
- * A super admin has no hospital and never needs KYB.
+ * Split a session user into what the client gets: `{ user, hospital, permissions }`.
+ * A super admin has no hospital.
  */
-export function toSession(sessionUser) {
-  const { hospital = null, ...user } = sessionUser;
-  return {
-    user,
-    hospital,
-    requiresKyb: Boolean(hospital) && hospital.status !== 'ACTIVE',
-  };
+export function toSession({ hospital = null, ...user }) {
+  return { user, hospital, permissions: permissionsOf(user.role) };
 }
-
-export { publicUserSelect };

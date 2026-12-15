@@ -1,5 +1,6 @@
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
+import { readText, readWholeNumber } from '../../utils/readBody.js';
 
 /**
  * Subscription plans. Platform admins create and edit them; hospitals pick an
@@ -50,30 +51,12 @@ export function toPlan(plan) {
 
 const isBlank = (value) => value === null || value === undefined || value === '';
 
-function readText(body, field, label, { maxLength, required = false }) {
-  const raw = body[field];
-  if (raw !== undefined && raw !== null && typeof raw !== 'string') {
-    throw ApiError.badRequest(`${label} must be text`);
-  }
-  const value = (raw ?? '').trim();
-  if (required && !value) throw ApiError.badRequest(`${label} is required`);
-  if (value.length > maxLength) throw ApiError.badRequest(`${label} must be ${maxLength} characters or fewer`);
-  return value || null;
-}
-
 function readPrice(raw, label) {
   const value = Number(raw);
   if (typeof raw === 'boolean' || !Number.isFinite(value)) throw ApiError.badRequest(`${label} must be a number`);
   if (value < 0) throw ApiError.badRequest(`${label} can't be negative`);
   if (value > MAX_PRICE) throw ApiError.badRequest(`${label} is too large`);
   return Math.round(value * 100) / 100;
-}
-
-function readWholeNumber(raw, label, { min, max }) {
-  const value = Number(raw);
-  if (typeof raw === 'boolean' || !Number.isInteger(value)) throw ApiError.badRequest(`${label} must be a whole number`);
-  if (value < min || value > max) throw ApiError.badRequest(`${label} must be from ${min} to ${max}`);
-  return value;
 }
 
 /** "Standard plus" or "standard-plus" → "STANDARD_PLUS". */

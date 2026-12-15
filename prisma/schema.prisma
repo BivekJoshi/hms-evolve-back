@@ -57,22 +57,28 @@ enum DocumentType {
 }
 
 model Hospital {
-  id           Int            @id @default(autoincrement())
-  name         String         @db.VarChar(255)
-  phone        String?        @db.VarChar(50)
-  status       HospitalStatus @default(PENDING_KYB)
-  activatedAt  DateTime?      @map("activated_at")
+  id            Int            @id @default(autoincrement())
+  name          String         @db.VarChar(255)
+  phone         String?        @db.VarChar(50)
+  status        HospitalStatus @default(PENDING_KYB)
+  activatedAt   DateTime?      @map("activated_at")
   /// The subscription plan, chosen in the KYB wizard. Null until then.
-  planId       Int?           @map("plan_id")
-  billingCycle BillingCycle   @default(MONTHLY) @map("billing_cycle")
-  createdAt    DateTime       @default(now()) @map("created_at")
-  updatedAt    DateTime       @default(now()) @updatedAt @map("updated_at")
+  planId        Int?           @map("plan_id")
+  billingCycle  BillingCycle   @default(MONTHLY) @map("billing_cycle")
+  /// The last patient number given out. Raised in the same statement that reads
+  /// it, so two desks registering at once never share one.
+  lastPatientNo Int            @default(0) @map("last_patient_no")
+  createdAt     DateTime       @default(now()) @map("created_at")
+  updatedAt     DateTime       @default(now()) @updatedAt @map("updated_at")
 
   users        User[]
   kyb          HospitalKyb?
   documents    HospitalDocument[]
   bankAccounts HospitalBankAccount[]
   plan         Plan?                 @relation(fields: [planId], references: [id], onDelete: Restrict)
+  departments  Department[]
+  patients     Patient[]
+  appointments Appointment[]
 
   @@index([planId])
   @@map("hospitals")
@@ -115,7 +121,7 @@ model User {
   id         Int       @id @default(autoincrement())
   hospitalId Int?      @map("hospital_id")
   name       String    @db.VarChar(255)
-  /// Stored trimmed and lower-cased (see services/auth/user.service.js).
+  /// Stored trimmed and lower-cased (readEmail in utils/readBody.js).
   email      String    @unique @db.VarChar(255)
   password   String    @db.VarChar(255)
   phone      String?   @db.VarChar(50)
@@ -125,11 +131,46 @@ model User {
   createdAt  DateTime  @default(now()) @map("created_at")
   updatedAt  DateTime  @default(now()) @updatedAt @map("updated_at")
 
-  hospital   Hospital?     @relation(fields: [hospitalId], references: [id], onDelete: Cascade)
-  kybReviews HospitalKyb[] @relation("KybReviewedBy")
+  hospital      Hospital?           @relation(fields: [hospitalId], references: [id], onDelete: Cascade)
+  kybReviews    HospitalKyb[]       @relation("KybReviewedBy")
+  sessions      Session[]
+  passwordReset PasswordResetToken?
+  doctorProfile DoctorProfile?
+  appointments  Appointment[]       @relation("AppointmentDoctor")
+  bookings      Appointment[]       @relation("AppointmentBookedBy")
+  checkIns      Appointment[]       @relation("AppointmentCheckedInBy")
 
   @@index([hospitalId])
   @@map("users")
+}
+
+/// One sign-in in one browser. The session cookie names this row, and every
+/// request needs it, so deleting the row ends that sign-in at once.
+model Session {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    Int      @map("user_id")
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+/// An emailed password-reset link: one per user (a new request replaces it),
+/// usable once. Only the SHA-256 of its token is kept, so reading this table
+/// opens no account.
+model PasswordResetToken {
+  id        Int      @id @default(autoincrement())
+  userId    Int      @unique @map("user_id")
+  tokenHash String   @unique @map("token_hash") @db.Char(64)
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("password_reset_tokens")
 }
 
 /// The hospital's verification dossier. Fields stay optional so the wizard can
@@ -208,4 +249,168 @@ model HospitalDocument {
 
   @@index([hospitalId, type])
   @@map("hospital_documents")
+}
+
+// -----------------------------------------------------------------------------
+// Appointment booking. Everything belongs to one hospital, and patients and
+// appointments are records: nothing here is deleted along with something else.
+// -----------------------------------------------------------------------------
+
+model Department {
+  id         Int      @id @default(autoincrement())
+  hospitalId Int      @map("hospital_id")
+  name       String   @db.VarChar(120)
+  /// Off: no longer offered when setting up a doctor. Nothing already using it changes.
+  isActive   Boolean  @default(true) @map("is_active")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at")
+
+  hospital     Hospital        @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  doctors      DoctorProfile[]
+  appointments Appointment[]
+
+  @@unique([hospitalId, name])
+  @@map("departments")
+}
+
+/// What booking needs to know about a doctor. A doctor is a user with the DOCTOR
+/// role, and has one of these from the moment they get that role.
+model DoctorProfile {
+  userId         Int     @id @map("user_id")
+  departmentId   Int?    @map("department_id")
+  specialty      String? @db.VarChar(120)
+  qualification  String? @db.VarChar(200)
+  registrationNo String? @map("registration_no") @db.VarChar(60)
+  /// How long one appointment takes.
+  slotMinutes    Int     @default(15) @map("slot_minutes")
+
+  user       User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  department Department?     @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  hours      DoctorHours[]
+  timeOff    DoctorTimeOff[]
+
+  @@index([departmentId])
+  @@map("doctor_profiles")
+}
+
+/// A stretch of the week a doctor sees patients. Several a day are allowed (a
+/// morning and an evening). Minutes from midnight, hospital time.
+model DoctorHours {
+  id          Int @id @default(autoincrement())
+  doctorId    Int @map("doctor_id")
+  /// 0 = Sunday … 6 = Saturday.
+  weekday     Int
+  startMinute Int @map("start_minute")
+  endMinute   Int @map("end_minute")
+
+  doctor DoctorProfile @relation(fields: [doctorId], references: [userId], onDelete: Cascade)
+
+  @@index([doctorId, weekday])
+  @@map("doctor_hours")
+}
+
+/// When a doctor is away, whatever the weekly hours say.
+model DoctorTimeOff {
+  id       Int      @id @default(autoincrement())
+  doctorId Int      @map("doctor_id")
+  startsAt DateTime @map("starts_at")
+  endsAt   DateTime @map("ends_at")
+  reason   String?  @db.VarChar(255)
+
+  doctor DoctorProfile @relation(fields: [doctorId], references: [userId], onDelete: Cascade)
+
+  @@index([doctorId, endsAt])
+  @@map("doctor_time_off")
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+}
+
+model Patient {
+  id          Int       @id @default(autoincrement())
+  hospitalId  Int       @map("hospital_id")
+  /// The number on the patient's card: 1, 2, 3… within the hospital.
+  patientNo   Int       @map("patient_no")
+  name        String    @db.VarChar(255)
+  gender      Gender
+  phone       String?   @db.VarChar(50)
+  dateOfBirth DateTime? @map("date_of_birth") @db.Date
+  address     String?   @db.VarChar(255)
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  hospital     Hospital      @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  appointments Appointment[]
+
+  @@unique([hospitalId, patientNo])
+  @@index([hospitalId, phone])
+  @@map("patients")
+}
+
+/// BOOKED → CHECKED_IN → COMPLETED, or CANCELLED / NO_SHOW, which free the time.
+enum AppointmentStatus {
+  BOOKED
+  CHECKED_IN
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+}
+
+/// The database itself refuses two bookings that overlap for one doctor: see the
+/// constraint appointments_no_double_booking in the migration, which Prisma's
+/// schema can't express.
+model Appointment {
+  id           Int               @id @default(autoincrement())
+  hospitalId   Int               @map("hospital_id")
+  patientId    Int               @map("patient_id")
+  doctorId     Int               @map("doctor_id")
+  /// The doctor's department when booked; it stays if the doctor moves later.
+  departmentId Int?              @map("department_id")
+  startsAt     DateTime          @map("starts_at")
+  endsAt       DateTime          @map("ends_at")
+  status       AppointmentStatus @default(BOOKED)
+  /// Came without a booking. Queues by token and takes no time slot.
+  isWalkIn     Boolean           @default(false) @map("is_walk_in")
+  reason       String?           @db.VarChar(255)
+  cancelReason String?           @map("cancel_reason") @db.VarChar(255)
+
+  /// On the ticket and in its QR code. Random, so one code never hints at another.
+  bookingCode String    @map("booking_code") @db.Char(8)
+  /// The place in the doctor's queue that day, given at check-in.
+  tokenNo     Int?      @map("token_no")
+  tokenDay    DateTime? @map("token_day") @db.Date
+  checkedInAt DateTime? @map("checked_in_at")
+
+  bookedById    Int?     @map("booked_by_id")
+  checkedInById Int?     @map("checked_in_by_id")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @default(now()) @updatedAt @map("updated_at")
+
+  hospital    Hospital    @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  patient     Patient     @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  doctor      User        @relation("AppointmentDoctor", fields: [doctorId], references: [id], onDelete: Restrict)
+  department  Department? @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  bookedBy    User?       @relation("AppointmentBookedBy", fields: [bookedById], references: [id], onDelete: SetNull)
+  checkedInBy User?       @relation("AppointmentCheckedInBy", fields: [checkedInById], references: [id], onDelete: SetNull)
+
+  @@unique([hospitalId, bookingCode])
+  @@unique([doctorId, tokenDay, tokenNo])
+  @@index([hospitalId, startsAt])
+  @@index([doctorId, startsAt])
+  @@index([patientId, startsAt])
+  @@map("appointments")
+}
+
+/// The last token given per doctor per day. A new day is a new row, so numbers
+/// start again at 1 by themselves.
+model TokenCounter {
+  doctorId Int      @map("doctor_id")
+  day      DateTime @db.Date
+  lastNo   Int      @map("last_no")
+
+  @@id([doctorId, day])
+  @@map("token_counters")
 }

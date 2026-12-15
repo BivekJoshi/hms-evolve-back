@@ -1,4 +1,23 @@
 import { Router } from 'express';
+import {
+  book,
+  cancel,
+  complete,
+  getAppointment,
+  getAppointments,
+  noShow,
+  reschedule,
+} from '../controllers/hospital/appointment.controller.js';
+import { checkInPatient, getTicket, walkIn } from '../controllers/hospital/checkIn.controller.js';
+import { addDepartment, editDepartment, getDepartments } from '../controllers/hospital/department.controller.js';
+import {
+  addDoctorTimeOff,
+  deleteDoctorTimeOff,
+  editDoctor,
+  getDoctors,
+  getOneDoctor,
+  getSlots,
+} from '../controllers/hospital/doctor.controller.js';
 import { getOverview } from '../controllers/hospital/hospital.controller.js';
 import {
   addMyBankAccount,
@@ -12,7 +31,10 @@ import {
   uploadMyDocument,
   viewMyDocument,
 } from '../controllers/hospital/kyb.controller.js';
-import { requireAuth, requireHospital, requireRole } from '../middleware/auth.js';
+import { addPatient, editPatient, getOnePatient, getPatients } from '../controllers/hospital/patient.controller.js';
+import { addStaff, editStaff, getStaff } from '../controllers/hospital/staff.controller.js';
+import { requireAuth, requireHospital, requirePermission } from '../middleware/auth.js';
+import { idParam } from '../middleware/idParam.js';
 import { kybGate } from '../middleware/kybGate.js';
 import { receiveDocument } from '../middleware/upload.js';
 
@@ -20,21 +42,67 @@ import { receiveDocument } from '../middleware/upload.js';
 const router = Router();
 
 router.use(requireAuth, requireHospital);
+for (const name of ['documentId', 'accountId', 'staffId', 'departmentId', 'doctorId', 'timeOffId', 'patientId', 'appointmentId']) {
+  router.param(name, idParam);
+}
 
 // KYB: the hospital admin fills it in. Reachable before verification, by design.
-const admin = requireRole('ADMIN');
-router.get('/kyb', admin, getMyKyb);
-router.put('/kyb', admin, saveMyKyb);
-router.post('/kyb/submit', admin, submitMyKyb);
-router.post('/kyb/documents', admin, receiveDocument, uploadMyDocument);
-router.get('/kyb/documents/:documentId/file', admin, viewMyDocument);
-router.delete('/kyb/documents/:documentId', admin, deleteMyDocument);
-router.post('/kyb/bank-accounts', admin, addMyBankAccount);
-router.put('/kyb/bank-accounts/:accountId', admin, updateMyBankAccount);
-router.delete('/kyb/bank-accounts/:accountId', admin, deleteMyBankAccount);
-router.put('/kyb/plan', admin, chooseMyPlan);
+router.use('/kyb', requirePermission('kyb:manage'));
+router.get('/kyb', getMyKyb);
+router.put('/kyb', saveMyKyb);
+router.post('/kyb/submit', submitMyKyb);
+router.post('/kyb/documents', receiveDocument, uploadMyDocument);
+router.get('/kyb/documents/:documentId/file', viewMyDocument);
+router.delete('/kyb/documents/:documentId', deleteMyDocument);
+router.post('/kyb/bank-accounts', addMyBankAccount);
+router.put('/kyb/bank-accounts/:accountId', updateMyBankAccount);
+router.delete('/kyb/bank-accounts/:accountId', deleteMyBankAccount);
+router.put('/kyb/plan', chooseMyPlan);
 
 // Everything else needs a verified (ACTIVE) hospital.
-router.get('/overview', kybGate, getOverview);
+router.use(kybGate);
+router.get('/overview', requirePermission('dashboard:view'), getOverview);
+
+// Staff accounts
+router.use('/staff', requirePermission('staff:manage'));
+router.get('/staff', getStaff);
+router.post('/staff', addStaff);
+router.patch('/staff/:staffId', editStaff);
+
+// Departments
+router.use('/departments', requirePermission('department:manage'));
+router.get('/departments', getDepartments);
+router.post('/departments', addDepartment);
+router.patch('/departments/:departmentId', editDepartment);
+
+// Doctors and when they see patients
+router.get('/doctors', requirePermission('doctor:view'), getDoctors);
+router.get('/doctors/:doctorId', requirePermission('doctor:view'), getOneDoctor);
+router.get('/doctors/:doctorId/slots', requirePermission('doctor:view'), getSlots);
+router.put('/doctors/:doctorId', requirePermission('doctor:manage'), editDoctor);
+router.post('/doctors/:doctorId/time-off', requirePermission('doctor:manage'), addDoctorTimeOff);
+router.delete('/doctors/:doctorId/time-off/:timeOffId', requirePermission('doctor:manage'), deleteDoctorTimeOff);
+
+// Patients
+router.use('/patients', requirePermission('patient:manage'));
+router.get('/patients', getPatients);
+router.post('/patients', addPatient);
+router.get('/patients/:patientId', getOnePatient);
+router.put('/patients/:patientId', editPatient);
+
+// Appointments
+const bookingDesk = requirePermission('appointment:book');
+router.get('/appointments', requirePermission('appointment:view'), getAppointments);
+router.post('/appointments', bookingDesk, book);
+router.post('/appointments/walk-in', bookingDesk, requirePermission('appointment:check-in'), walkIn);
+router.get('/appointments/:appointmentId', requirePermission('appointment:view'), getAppointment);
+router.post('/appointments/:appointmentId/reschedule', bookingDesk, reschedule);
+router.post('/appointments/:appointmentId/cancel', bookingDesk, cancel);
+router.post('/appointments/:appointmentId/no-show', bookingDesk, noShow);
+router.post('/appointments/:appointmentId/check-in', requirePermission('appointment:check-in'), checkInPatient);
+router.post('/appointments/:appointmentId/complete', requirePermission('appointment:complete'), complete);
+
+// Tickets
+router.get('/tickets/:code', requirePermission('appointment:check-in'), getTicket);
 
 export default router;

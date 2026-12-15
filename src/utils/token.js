@@ -1,33 +1,31 @@
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-// Token and cookie lifetimes come from the same number, so they cannot drift apart.
 function cookieOptions() {
   return {
     httpOnly: true,
     secure: env.isProd,
     sameSite: env.isProd ? 'none' : 'lax',
-    maxAge: env.auth.expiresDays * DAY_MS,
     path: '/',
   };
 }
 
-/** Sign a session for this user and set it as an httpOnly cookie. */
-export function generateTokenAndSetCookie(res, userId) {
-  const token = jwt.sign({ userId }, env.auth.jwtSecret, {
-    expiresIn: `${env.auth.expiresDays}d`,
-  });
-  res.cookie(env.auth.cookieName, token, cookieOptions());
-  return token;
+/** Put a session in an httpOnly cookie. Cookie and token expire with the session row. */
+export function setSessionCookie(res, session) {
+  const expires = session.expiresAt;
+  const token = jwt.sign({ sid: session.id, exp: Math.floor(expires.getTime() / 1000) }, env.auth.jwtSecret);
+  res.cookie(env.auth.cookieName, token, { ...cookieOptions(), expires });
 }
 
-/** The token's claims, or throws if it is invalid or expired. */
-export const verifyToken = (token) => jwt.verify(token, env.auth.jwtSecret);
+export const clearSessionCookie = (res) => res.clearCookie(env.auth.cookieName, cookieOptions());
 
-export function clearAuthCookie(res) {
-  // eslint-disable-next-line no-unused-vars
-  const { maxAge, ...options } = cookieOptions();
-  res.clearCookie(env.auth.cookieName, options);
+/** The session id in the request's cookie; null when there is no cookie or it isn't valid. */
+export function readSessionId(req) {
+  const token = req.cookies?.[env.auth.cookieName];
+  if (!token) return null;
+  try {
+    return jwt.verify(token, env.auth.jwtSecret).sid ?? null;
+  } catch {
+    return null;
+  }
 }

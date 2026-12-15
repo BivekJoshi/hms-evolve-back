@@ -12,6 +12,7 @@ import {
   sniffDocument,
 } from '../../lib/documentFile.js';
 import { ApiError } from '../../utils/ApiError.js';
+import { EMAIL_PATTERN, isId } from '../../utils/readBody.js';
 import { toPlan } from '../platform/plan.service.js';
 
 /**
@@ -58,7 +59,6 @@ const TEXT_FIELDS = {
 };
 
 const FIELD_LABELS = Object.fromEntries(REQUIRED_KYB_FIELDS);
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_BEDS = 100000;
 
 /** Documents a hospital can upload, and the ones it must upload to submit. */
@@ -258,7 +258,7 @@ export async function choosePlan(hospitalId, body = {}) {
   assertEditable(kyb);
 
   const planId = Number(body.planId);
-  if (!Number.isInteger(planId) || planId < 1) throw ApiError.badRequest('Choose a plan');
+  if (!isId(planId)) throw ApiError.badRequest('Choose a plan');
 
   const billingCycle = body.billingCycle ?? 'MONTHLY';
   if (!Object.values(BillingCycle).includes(billingCycle)) {

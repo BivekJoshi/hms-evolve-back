@@ -12,7 +12,9 @@
     "db:studio": "prisma studio",
     "prisma:generate": "prisma generate",
     "postinstall": "prisma generate",
-    "db:seed": "node prisma/seed.js"
+    "db:seed": "node prisma/seed.js",
+    "pretest": "node test/prepareDatabase.js",
+    "test": "node --test --test-concurrency=1 test/*.test.js"
   },
   "dependencies": {
     "@prisma/client": "^6.19.3",
@@ -24,7 +26,8 @@
     "express-rate-limit": "^8.7.5",
     "helmet": "^9.0.0",
     "jsonwebtoken": "^9.0.3",
-    "multer": "^2.5.0"
+    "multer": "^2.5.0",
+    "nodemailer": "^9.1.1"
   },
   "devDependencies": {
     "nodemon": "^3.1.14",

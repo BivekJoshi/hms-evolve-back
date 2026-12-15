@@ -1,0 +1,68 @@
+import { ApiError } from './ApiError.js';
+import { isDay } from './localTime.js';
+
+/** Reading request bodies: each reader returns a clean value or throws a 400 that names the field. */
+
+const MAX_ID = 2_147_483_647; // PostgreSQL INTEGER
+
+/** Whether a number can be a record's id. */
+export const isId = (value) => Number.isInteger(value) && value > 0 && value <= MAX_ID;
+
+export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** Trimmed text, or null when blank. */
+export function readText(body, field, label, { maxLength, required = false }) {
+  const raw = body[field];
+  if (raw !== undefined && raw !== null && typeof raw !== 'string') {
+    throw ApiError.badRequest(`${label} must be text`);
+  }
+  const value = (raw ?? '').trim();
+  if (required && !value) throw ApiError.badRequest(`${label} is required`);
+  if (value.length > maxLength) throw ApiError.badRequest(`${label} must be ${maxLength} characters or fewer`);
+  return value || null;
+}
+
+/** A required email address, lower-cased the way it is stored. */
+export function readEmail(body, field = 'email') {
+  const value = readText(body, field, 'Email', { maxLength: 255, required: true }).toLowerCase();
+  if (!EMAIL_PATTERN.test(value)) throw ApiError.badRequest('Enter a valid email address');
+  return value;
+}
+
+export function readWholeNumber(raw, label, { min, max }) {
+  const value = Number(raw);
+  if (typeof raw === 'boolean' || !Number.isInteger(value)) throw ApiError.badRequest(`${label} must be a whole number`);
+  if (value < min || value > max) throw ApiError.badRequest(`${label} must be from ${min} to ${max}`);
+  return value;
+}
+
+/** One of `options`. `message` says what to choose. */
+export function readChoice(value, options, message) {
+  if (!options.includes(value)) throw ApiError.badRequest(message);
+  return value;
+}
+
+/** A record's id. `message` says what to choose. */
+export function readId(value, message) {
+  if (!isId(value)) throw ApiError.badRequest(message);
+  return value;
+}
+
+/** A day written as "2026-12-15". */
+export function readDay(value, label) {
+  if (!isDay(value)) throw ApiError.badRequest(`${label} must be a date like 2026-12-15`);
+  return value;
+}
+
+/** A moment, sent as an ISO date and time. */
+export function readMoment(value, label) {
+  const moment = typeof value === 'string' ? new Date(value) : null;
+  if (!moment || Number.isNaN(moment.getTime())) throw ApiError.badRequest(`${label} must be a date and time`);
+  return moment;
+}
+
+/** True or false. */
+export function readFlag(value, label) {
+  if (typeof value !== 'boolean') throw ApiError.badRequest(`${label} must be true or false`);
+  return value;
+}

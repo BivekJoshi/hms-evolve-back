@@ -1,0 +1,119 @@
+import prisma from '../../lib/prisma.js';
+import { publicUserSelect } from '../../lib/selects.js';
+import { ApiError } from '../../utils/ApiError.js';
+import { paginate } from '../../utils/pagination.js';
+import { hashPassword } from '../../utils/password.js';
+import { assertPasswordRules } from '../../utils/passwordRules.js';
+import { readChoice, readEmail, readFlag, readText } from '../../utils/readBody.js';
+
+/** A hospital's staff accounts, managed by its admin. */
+
+/** Every role inside a hospital. SUPER_ADMIN is deliberately not one a hospital can give. */
+const STAFF_ROLES = ['ADMIN', 'DOCTOR', 'NURSE', 'RECEPTIONIST', 'PHARMACIST', 'LAB_TECHNICIAN', 'ACCOUNTANT', 'STAFF'];
+
+const readRole = (value) => readChoice(value, STAFF_ROLES, 'Choose a role from the list');
+
+export function listStaff(hospitalId, query) {
+  const search = query.search?.toString().trim();
+  const where = {
+    hospitalId,
+    ...(STAFF_ROLES.includes(query.role) ? { role: query.role } : {}),
+    ...(search
+      ? { OR: ['name', 'email', 'phone'].map((field) => ({ [field]: { contains: search, mode: 'insensitive' } })) }
+      : {}),
+  };
+  return paginate(query, {
+    count: () => prisma.user.count({ where }),
+    find: (page) =>
+      prisma.user.findMany({ where, ...page, select: publicUserSelect, orderBy: [{ isActive: 'desc' }, { name: 'asc' }, { id: 'asc' }] }),
+  });
+}
+
+/** The plan says how many staff accounts a hospital may have in use. */
+async function assertSeatFree(hospitalId) {
+  const [hospital, inUse] = await Promise.all([
+    prisma.hospital.findUnique({ where: { id: hospitalId }, select: { plan: { select: { name: true, maxUsers: true } } } }),
+    prisma.user.count({ where: { hospitalId, isActive: true } }),
+  ]);
+  const limit = hospital.plan?.maxUsers;
+  if (limit && inUse >= limit) {
+    throw ApiError.conflict(
+      `The ${hospital.plan.name} plan allows ${limit} active staff accounts. Deactivate one first, or ask us to change your plan.`,
+      { code: 'PLAN_LIMIT' },
+    );
+  }
+}
+
+/** Add an account with a first password, which the person can change on their account page. */
+export async function createStaff(hospitalId, body) {
+  const data = {
+    name: readText(body, 'name', 'Full name', { maxLength: 255, required: true }),
+    email: readEmail(body),
+    phone: readText(body, 'phone', 'Phone number', { maxLength: 50 }),
+    role: readRole(body.role),
+  };
+  assertPasswordRules(body.password);
+
+  if (await prisma.user.findUnique({ where: { email: data.email }, select: { id: true } })) {
+    throw ApiError.conflict('An account with this email already exists');
+  }
+  await assertSeatFree(hospitalId);
+
+  return prisma.user.create({
+    data: {
+      ...data,
+      hospitalId,
+      password: await hashPassword(body.password),
+      ...(data.role === 'DOCTOR' ? { doctorProfile: { create: {} } } : {}),
+    },
+    select: publicUserSelect,
+  });
+}
+
+/** Patients are still coming: their appointments have to be moved or cancelled first. */
+async function assertNoUpcoming(doctor) {
+  const upcoming = await prisma.appointment.count({
+    where: { doctorId: doctor.id, status: 'BOOKED', startsAt: { gt: new Date() } },
+  });
+  if (upcoming) {
+    throw ApiError.conflict(
+      `${doctor.name} has ${upcoming} upcoming ${upcoming === 1 ? 'appointment' : 'appointments'}. Reschedule or cancel ${upcoming === 1 ? 'it' : 'them'} first.`,
+      { code: 'HAS_APPOINTMENTS' },
+    );
+  }
+}
+
+/** Edit an account. Fields left out stay as they are. A new password or switching it off ends its sign-ins. */
+export async function updateStaff(hospitalId, staffId, body, actingUserId) {
+  const person = await prisma.user.findFirst({ where: { id: staffId, hospitalId }, select: publicUserSelect });
+  if (!person) throw ApiError.notFound('Staff account not found');
+
+  const data = {};
+  if (body.name !== undefined) data.name = readText(body, 'name', 'Full name', { maxLength: 255, required: true });
+  if (body.phone !== undefined) data.phone = readText(body, 'phone', 'Phone number', { maxLength: 50 });
+  if (body.role !== undefined) data.role = readRole(body.role);
+  if (body.isActive !== undefined) data.isActive = readFlag(body.isActive, 'isActive');
+  if (body.password) {
+    assertPasswordRules(body.password);
+    data.password = await hashPassword(body.password);
+  }
+
+  const changesRole = data.role !== undefined && data.role !== person.role;
+  const switchesOff = data.isActive === false && person.isActive;
+
+  // So a hospital always keeps at least one admin who can undo a mistake.
+  if (staffId === actingUserId && (changesRole || switchesOff || data.password)) {
+    throw ApiError.badRequest("You can't change your own role, password or access here. Use your account page, or ask another admin.");
+  }
+  if (person.role === 'DOCTOR' && (changesRole || switchesOff)) await assertNoUpcoming(person);
+  if (data.isActive && !person.isActive) await assertSeatFree(hospitalId);
+
+  const [updated] = await prisma.$transaction([
+    prisma.user.update({ where: { id: staffId }, data, select: publicUserSelect }),
+    ...(data.role === 'DOCTOR'
+      ? [prisma.doctorProfile.upsert({ where: { userId: staffId }, update: {}, create: { userId: staffId } })]
+      : []),
+    ...(switchesOff || data.password ? [prisma.session.deleteMany({ where: { userId: staffId } })] : []),
+  ]);
+  return updated;
+}

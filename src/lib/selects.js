@@ -70,5 +70,52 @@ export const hospitalPlanSelect = {
   plan: { select: planSummarySelect },
 };
 
+/** A doctor, for toDoctor() (services/hospital/doctor.service.js). */
+export const doctorSelect = {
+  id: true,
+  name: true,
+  doctorProfile: {
+    select: {
+      specialty: true,
+      qualification: true,
+      registrationNo: true,
+      slotMinutes: true,
+      department: { select: { id: true, name: true } },
+      hours: {
+        select: { weekday: true, startMinute: true, endMinute: true },
+        orderBy: [{ weekday: 'asc' }, { startMinute: 'asc' }],
+      },
+    },
+  },
+};
+
+export const patientSelect = {
+  id: true,
+  patientNo: true,
+  name: true,
+  gender: true,
+  phone: true,
+  dateOfBirth: true,
+  address: true,
+  createdAt: true,
+};
+
+/** An appointment with everything its ticket shows, for toAppointment() (services/hospital/appointment.service.js). */
+export const appointmentSelect = {
+  id: true,
+  bookingCode: true,
+  status: true,
+  startsAt: true,
+  endsAt: true,
+  isWalkIn: true,
+  reason: true,
+  cancelReason: true,
+  tokenNo: true,
+  checkedInAt: true,
+  patient: { select: { id: true, patientNo: true, name: true, gender: true, phone: true, dateOfBirth: true } },
+  doctor: { select: { id: true, name: true, doctorProfile: { select: { specialty: true } } } },
+  department: { select: { id: true, name: true } },
+};
+
 /** Primary first, then in the order they were added. */
 export const bankAccountOrder = [{ isPrimary: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }];
