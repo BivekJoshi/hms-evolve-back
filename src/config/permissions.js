@@ -19,6 +19,11 @@ const ROLE_PERMISSIONS = {
     'appointment:book', // also reschedule, cancel and no-show
     'appointment:check-in',
     'appointment:complete',
+    'bill:create', // take payments
+    'bill:discount',
+    'bill:view',
+    'bill:refund',
+    'billing:setup', // price list and tax rules
   ],
   // A doctor sees and completes only their own appointments (appointment.service.js).
   DOCTOR: ['dashboard:view', 'appointment:view', 'appointment:complete'],
@@ -31,10 +36,12 @@ const ROLE_PERMISSIONS = {
     'appointment:book',
     'appointment:check-in',
     'appointment:complete',
+    'bill:create',
+    'bill:view',
   ],
   PHARMACIST: ['dashboard:view'],
   LAB_TECHNICIAN: ['dashboard:view'],
-  ACCOUNTANT: ['dashboard:view'],
+  ACCOUNTANT: ['dashboard:view', 'bill:view', 'bill:refund'],
   STAFF: ['dashboard:view'],
 };
 

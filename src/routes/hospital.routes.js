@@ -8,6 +8,9 @@ import {
   noShow,
   reschedule,
 } from '../controllers/hospital/appointment.controller.js';
+import { addBill, getBillingOptions, getBills, getOneBill, refund } from '../controllers/hospital/bill.controller.js';
+import { addService, editService, getServices } from '../controllers/hospital/priceList.controller.js';
+import { addTaxRule, editTaxRule, getTaxRules } from '../controllers/hospital/taxRule.controller.js';
 import { checkInPatient, getTicket, walkIn } from '../controllers/hospital/checkIn.controller.js';
 import { addDepartment, editDepartment, getDepartments } from '../controllers/hospital/department.controller.js';
 import {
@@ -42,7 +45,7 @@ import { receiveDocument } from '../middleware/upload.js';
 const router = Router();
 
 router.use(requireAuth, requireHospital);
-for (const name of ['documentId', 'accountId', 'staffId', 'departmentId', 'doctorId', 'timeOffId', 'patientId', 'appointmentId']) {
+for (const name of ['documentId', 'accountId', 'staffId', 'departmentId', 'doctorId', 'timeOffId', 'patientId', 'appointmentId', 'taxRuleId', 'serviceId', 'billId']) {
   router.param(name, idParam);
 }
 
@@ -101,6 +104,22 @@ router.post('/appointments/:appointmentId/cancel', bookingDesk, cancel);
 router.post('/appointments/:appointmentId/no-show', bookingDesk, noShow);
 router.post('/appointments/:appointmentId/check-in', requirePermission('appointment:check-in'), checkInPatient);
 router.post('/appointments/:appointmentId/complete', requirePermission('appointment:complete'), complete);
+
+// Tax rules and the price list, set up by the admin
+router.use(['/tax-rules', '/services'], requirePermission('billing:setup'));
+router.get('/tax-rules', getTaxRules);
+router.post('/tax-rules', addTaxRule);
+router.patch('/tax-rules/:taxRuleId', editTaxRule);
+router.get('/services', getServices);
+router.post('/services', addService);
+router.patch('/services/:serviceId', editService);
+
+// Bills and refunds
+router.get('/billing-options', requirePermission('bill:create'), getBillingOptions);
+router.get('/bills', requirePermission('bill:view'), getBills);
+router.post('/bills', requirePermission('bill:create'), addBill);
+router.get('/bills/:billId', requirePermission('bill:view'), getOneBill);
+router.post('/bills/:billId/refund', requirePermission('bill:refund'), refund);
 
 // Tickets
 router.get('/tickets/:code', requirePermission('appointment:check-in'), getTicket);

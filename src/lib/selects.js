@@ -80,6 +80,7 @@ export const doctorSelect = {
       qualification: true,
       registrationNo: true,
       slotMinutes: true,
+      consultationFee: true,
       department: { select: { id: true, name: true } },
       hours: {
         select: { weekday: true, startMinute: true, endMinute: true },
@@ -113,8 +114,34 @@ export const appointmentSelect = {
   tokenNo: true,
   checkedInAt: true,
   patient: { select: { id: true, patientNo: true, name: true, gender: true, phone: true, dateOfBirth: true } },
-  doctor: { select: { id: true, name: true, doctorProfile: { select: { specialty: true } } } },
+  doctor: { select: { id: true, name: true, doctorProfile: { select: { specialty: true, consultationFee: true } } } },
   department: { select: { id: true, name: true } },
+  paidBill: { select: { id: true, billNo: true, total: true } },
+  // To tell the patient what they will pay, tax included.
+  hospital: { select: { taxRules: { where: { isActive: true }, select: { name: true, ratePercent: true, appliesTo: true } } } },
+};
+
+/** A bill as its receipt shows it, for toBill() (services/hospital/bill.service.js). */
+export const billSelect = {
+  id: true,
+  billNo: true,
+  appointmentId: true,
+  subtotal: true,
+  discount: true,
+  discountReason: true,
+  taxes: true,
+  taxTotal: true,
+  total: true,
+  method: true,
+  reference: true,
+  createdAt: true,
+  patient: { select: { id: true, patientNo: true, name: true, phone: true } },
+  createdBy: { select: { name: true } },
+  lines: {
+    select: { id: true, kind: true, description: true, quantity: true, unitPrice: true, amount: true },
+    orderBy: { id: 'asc' },
+  },
+  refund: { select: { amount: true, method: true, reason: true, createdAt: true, createdBy: { select: { name: true } } } },
 };
 
 /** Primary first, then in the order they were added. */

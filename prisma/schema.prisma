@@ -68,6 +68,8 @@ model Hospital {
   /// The last patient number given out. Raised in the same statement that reads
   /// it, so two desks registering at once never share one.
   lastPatientNo Int            @default(0) @map("last_patient_no")
+  /// The last bill number given out, raised the same way. No number is skipped.
+  lastBillNo    Int            @default(0) @map("last_bill_no")
   createdAt     DateTime       @default(now()) @map("created_at")
   updatedAt     DateTime       @default(now()) @updatedAt @map("updated_at")
 
@@ -79,6 +81,10 @@ model Hospital {
   departments  Department[]
   patients     Patient[]
   appointments Appointment[]
+  taxRules     TaxRule[]
+  services     Service[]
+  bills        Bill[]
+  refunds      Refund[]
 
   @@index([planId])
   @@map("hospitals")
@@ -139,6 +145,8 @@ model User {
   appointments  Appointment[]       @relation("AppointmentDoctor")
   bookings      Appointment[]       @relation("AppointmentBookedBy")
   checkIns      Appointment[]       @relation("AppointmentCheckedInBy")
+  bills         Bill[]
+  refunds       Refund[]
 
   @@index([hospitalId])
   @@map("users")
@@ -276,13 +284,15 @@ model Department {
 /// What booking needs to know about a doctor. A doctor is a user with the DOCTOR
 /// role, and has one of these from the moment they get that role.
 model DoctorProfile {
-  userId         Int     @id @map("user_id")
-  departmentId   Int?    @map("department_id")
-  specialty      String? @db.VarChar(120)
-  qualification  String? @db.VarChar(200)
-  registrationNo String? @map("registration_no") @db.VarChar(60)
+  userId          Int     @id @map("user_id")
+  departmentId    Int?    @map("department_id")
+  specialty       String? @db.VarChar(120)
+  qualification   String? @db.VarChar(200)
+  registrationNo  String? @map("registration_no") @db.VarChar(60)
   /// How long one appointment takes.
-  slotMinutes    Int     @default(15) @map("slot_minutes")
+  slotMinutes     Int     @default(15) @map("slot_minutes")
+  /// What a visit costs, before tax. 0 = free: nothing to pay before check-in.
+  consultationFee Decimal @default(0) @map("consultation_fee") @db.Decimal(12, 2)
 
   user       User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   department Department?     @relation(fields: [departmentId], references: [id], onDelete: Restrict)
@@ -344,6 +354,7 @@ model Patient {
 
   hospital     Hospital      @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
   appointments Appointment[]
+  bills        Bill[]
 
   @@unique([hospitalId, patientNo])
   @@index([hospitalId, phone])
@@ -383,6 +394,8 @@ model Appointment {
   tokenNo     Int?      @map("token_no")
   tokenDay    DateTime? @map("token_day") @db.Date
   checkedInAt DateTime? @map("checked_in_at")
+  /// The bill that paid the consultation fee. Empty again if it is refunded.
+  paidBillId  Int?      @unique @map("paid_bill_id")
 
   bookedById    Int?     @map("booked_by_id")
   checkedInById Int?     @map("checked_in_by_id")
@@ -395,6 +408,8 @@ model Appointment {
   department  Department? @relation(fields: [departmentId], references: [id], onDelete: Restrict)
   bookedBy    User?       @relation("AppointmentBookedBy", fields: [bookedById], references: [id], onDelete: SetNull)
   checkedInBy User?       @relation("AppointmentCheckedInBy", fields: [checkedInById], references: [id], onDelete: SetNull)
+  paidBill    Bill?       @relation("AppointmentPayment", fields: [paidBillId], references: [id], onDelete: Restrict)
+  bills       Bill[]      @relation("AppointmentBills")
 
   @@unique([hospitalId, bookingCode])
   @@unique([doctorId, tokenDay, tokenNo])
@@ -413,4 +428,140 @@ model TokenCounter {
 
   @@id([doctorId, day])
   @@map("token_counters")
+}
+
+// -----------------------------------------------------------------------------
+// Billing. Patients pay before they are seen, so a bill is always paid in full
+// when it is made: there are no drafts and no balances. Bills and refunds are
+// never changed afterwards; triggers in the migration refuse it.
+// -----------------------------------------------------------------------------
+
+enum BillLineKind {
+  CONSULTATION
+  SERVICE
+}
+
+enum TaxScope {
+  ALL
+  CONSULTATION
+  SERVICE
+}
+
+/// A tax the hospital adds to its bills, set by its admin. No active rule, no tax.
+model TaxRule {
+  id          Int      @id @default(autoincrement())
+  hospitalId  Int      @map("hospital_id")
+  name        String   @db.VarChar(60)
+  ratePercent Decimal  @map("rate_percent") @db.Decimal(5, 2)
+  appliesTo   TaxScope @default(ALL) @map("applies_to")
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at")
+
+  hospital Hospital @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+
+  @@unique([hospitalId, name])
+  @@map("tax_rules")
+}
+
+/// The price list: what the hospital charges for besides the doctor's fee.
+model Service {
+  id         Int      @id @default(autoincrement())
+  hospitalId Int      @map("hospital_id")
+  name       String   @db.VarChar(160)
+  /// Before tax.
+  price      Decimal  @db.Decimal(12, 2)
+  isActive   Boolean  @default(true) @map("is_active")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at")
+
+  hospital Hospital   @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  lines    BillLine[]
+
+  @@unique([hospitalId, name])
+  @@map("services")
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  ONLINE
+  BANK_TRANSFER
+}
+
+/// Names, prices and taxes are copied in, so changing a price or a tax rule
+/// later never changes what an old bill says.
+model Bill {
+  id             Int           @id @default(autoincrement())
+  hospitalId     Int           @map("hospital_id")
+  /// 1, 2, 3… within the hospital, without gaps.
+  billNo         Int           @map("bill_no")
+  patientId      Int           @map("patient_id")
+  appointmentId  Int?          @map("appointment_id")
+  subtotal       Decimal       @db.Decimal(12, 2)
+  discount       Decimal       @default(0) @db.Decimal(12, 2)
+  discountReason String?       @map("discount_reason") @db.VarChar(255)
+  /// `[{ name, ratePercent, amount }]`
+  taxes          Json          @default("[]")
+  taxTotal       Decimal       @default(0) @map("tax_total") @db.Decimal(12, 2)
+  total          Decimal       @db.Decimal(12, 2)
+  method         PaymentMethod
+  /// The card slip or online transaction number.
+  reference      String?       @db.VarChar(100)
+  /// Made by the screen when the payment is started. The same key again is the
+  /// same payment sent twice, and gets the same bill back.
+  requestKey     String        @map("request_key") @db.VarChar(64)
+  createdById    Int           @map("created_by_id")
+  createdAt      DateTime      @default(now()) @map("created_at")
+
+  hospital    Hospital     @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  patient     Patient      @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  appointment Appointment? @relation("AppointmentBills", fields: [appointmentId], references: [id], onDelete: Restrict)
+  createdBy   User         @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  paidFor     Appointment? @relation("AppointmentPayment")
+  lines       BillLine[]
+  refund      Refund?
+
+  @@unique([hospitalId, billNo])
+  @@unique([hospitalId, requestKey])
+  @@index([hospitalId, createdAt])
+  @@index([patientId])
+  @@index([appointmentId])
+  @@map("bills")
+}
+
+model BillLine {
+  id          Int          @id @default(autoincrement())
+  billId      Int          @map("bill_id")
+  kind        BillLineKind
+  serviceId   Int?         @map("service_id")
+  description String       @db.VarChar(255)
+  quantity    Int
+  unitPrice   Decimal      @map("unit_price") @db.Decimal(12, 2)
+  amount      Decimal      @db.Decimal(12, 2)
+
+  bill    Bill     @relation(fields: [billId], references: [id], onDelete: Restrict)
+  service Service? @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+
+  @@index([billId])
+  @@map("bill_lines")
+}
+
+/// Money given back: the whole bill, once. The bill itself stays as it was.
+model Refund {
+  id          Int           @id @default(autoincrement())
+  hospitalId  Int           @map("hospital_id")
+  billId      Int           @unique @map("bill_id")
+  amount      Decimal       @db.Decimal(12, 2)
+  method      PaymentMethod
+  reason      String        @db.VarChar(255)
+  createdById Int           @map("created_by_id")
+  createdAt   DateTime      @default(now()) @map("created_at")
+
+  hospital  Hospital @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  bill      Bill     @relation(fields: [billId], references: [id], onDelete: Restrict)
+  createdBy User     @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([hospitalId, createdAt])
+  @@map("refunds")
 }

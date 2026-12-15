@@ -1,6 +1,6 @@
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
-import { readText, readWholeNumber } from '../../utils/readBody.js';
+import { readPrice, readText, readWholeNumber } from '../../utils/readBody.js';
 
 /**
  * Subscription plans. Platform admins create and edit them; hospitals pick an
@@ -51,14 +51,6 @@ export function toPlan(plan) {
 
 const isBlank = (value) => value === null || value === undefined || value === '';
 
-function readPrice(raw, label) {
-  const value = Number(raw);
-  if (typeof raw === 'boolean' || !Number.isFinite(value)) throw ApiError.badRequest(`${label} must be a number`);
-  if (value < 0) throw ApiError.badRequest(`${label} can't be negative`);
-  if (value > MAX_PRICE) throw ApiError.badRequest(`${label} is too large`);
-  return Math.round(value * 100) / 100;
-}
-
 /** "Standard plus" or "standard-plus" → "STANDARD_PLUS". */
 const toCode = (value) =>
   String(value ?? '')
@@ -108,11 +100,11 @@ function readPlanBody(body, { partial }) {
 
   if (!partial || has('priceMonthly')) {
     if (isBlank(body.priceMonthly)) throw ApiError.badRequest('Monthly price is required');
-    data.priceMonthly = readPrice(body.priceMonthly, 'Monthly price');
+    data.priceMonthly = readPrice(body.priceMonthly, 'Monthly price', MAX_PRICE);
   }
 
   if (has('priceYearly')) {
-    data.priceYearly = isBlank(body.priceYearly) ? null : readPrice(body.priceYearly, 'Yearly price');
+    data.priceYearly = isBlank(body.priceYearly) ? null : readPrice(body.priceYearly, 'Yearly price', MAX_PRICE);
   }
 
   if (has('currency')) {

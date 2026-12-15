@@ -84,11 +84,11 @@ export async function newStaff(admin, role, name = `${role} ${++count}`) {
 
 const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
 
-/** A doctor who works the given hours every day, in 15-minute appointments. */
-export async function newDoctor(admin, { start = '09:00', end = '11:00', slotMinutes = 15, name } = {}) {
+/** A doctor who works the given hours every day, in 15-minute appointments, free unless given a fee. */
+export async function newDoctor(admin, { start = '09:00', end = '11:00', slotMinutes = 15, consultationFee = 0, name } = {}) {
   const doctor = await newStaff(admin, 'DOCTOR', name);
   const hours = EVERY_DAY.map((weekday) => ({ weekday, start, end }));
-  await admin.put(`/hospital/doctors/${doctor.id}`, { slotMinutes, hours });
+  await admin.put(`/hospital/doctors/${doctor.id}`, { slotMinutes, consultationFee, hours });
   return doctor;
 }
 

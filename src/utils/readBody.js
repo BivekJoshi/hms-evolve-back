@@ -66,3 +66,14 @@ export function readFlag(value, label) {
   if (typeof value !== 'boolean') throw ApiError.badRequest(`${label} must be true or false`);
   return value;
 }
+
+/** An amount of money in rupees, to the paisa. */
+export function readPrice(raw, label, max = 10_000_000) {
+  const value = Number(raw);
+  if (raw === null || raw === '' || typeof raw === 'boolean' || !Number.isFinite(value)) {
+    throw ApiError.badRequest(`${label} must be a number`);
+  }
+  if (value < 0) throw ApiError.badRequest(`${label} can't be negative`);
+  if (value > max) throw ApiError.badRequest(`${label} is too large`);
+  return Math.round(value * 100) / 100;
+}

@@ -2,6 +2,7 @@ import { AppointmentStatus } from '@prisma/client';
 import prisma from '../../lib/prisma.js';
 import { appointmentSelect } from '../../lib/selects.js';
 import { ApiError } from '../../utils/ApiError.js';
+import { calculateBill } from '../../utils/billMath.js';
 import { newBookingCode } from '../../utils/bookingCode.js';
 import { fromDateColumn, isDay, localDay, onDay } from '../../utils/localTime.js';
 import { paginate } from '../../utils/pagination.js';
@@ -19,9 +20,18 @@ import { freeSlots } from './slot.service.js';
  */
 
 /** Everything the ticket shows, so no screen needs a second request for it. */
-export function toAppointment({ patient, doctor, ...appointment }) {
+export function toAppointment({ patient, doctor, paidBill, hospital, ...appointment }) {
+  const consultationFee = Number(doctor.doctorProfile?.consultationFee ?? 0);
+  // Patients pay before they are seen: until then there is no check-in.
+  const paymentDue = appointment.status === 'BOOKED' && !paidBill && consultationFee > 0;
   return {
     ...appointment,
+    consultationFee,
+    paidBill: paidBill && { ...paidBill, total: Number(paidBill.total) },
+    paymentDue,
+    amountDue: paymentDue
+      ? calculateBill([{ kind: 'CONSULTATION', quantity: 1, unitPrice: consultationFee }], hospital.taxRules).total
+      : 0,
     patient: { ...patient, dateOfBirth: fromDateColumn(patient.dateOfBirth) },
     doctor: { id: doctor.id, name: doctor.name, specialty: doctor.doctorProfile?.specialty ?? null },
   };
@@ -153,12 +163,23 @@ async function change(user, id, { from, data, write = (update) => update(prisma)
   return appointment;
 }
 
+/** A paid visit can move to another doctor only if it costs the same. */
+async function assertSameFee(billId, doctor) {
+  const paid = await prisma.billLine.findFirst({ where: { billId, kind: 'CONSULTATION' }, select: { unitPrice: true } });
+  if (Number(paid?.unitPrice) !== doctor.consultationFee) {
+    throw ApiError.conflict(`${doctor.name} has a different fee from the one paid. Refund the payment first, then move the appointment.`, {
+      code: 'FEE_DIFFERS',
+    });
+  }
+}
+
 /** Move a booking to another free time, with the same doctor or another. The ticket's code stays. */
 export async function rescheduleAppointment(user, id, body) {
   const current = await findAppointment(user, { id });
   if (current.status !== 'BOOKED') throw wrongStatus(current);
 
   const doctor = await findDoctor(user.hospitalId, body.doctorId ? readId(body.doctorId, 'Choose a doctor') : current.doctor.id);
+  if (current.paidBill && doctor.id !== current.doctor.id) await assertSameFee(current.paidBill.id, doctor);
   const slot = await readFreeSlot(doctor, body, { exceptId: id });
   const data = {
     ...slot,

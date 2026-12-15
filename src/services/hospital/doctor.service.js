@@ -2,7 +2,7 @@ import prisma from '../../lib/prisma.js';
 import { doctorSelect } from '../../lib/selects.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { toMinutes, toTime } from '../../utils/localTime.js';
-import { isId, readId, readMoment, readText, readWholeNumber } from '../../utils/readBody.js';
+import { isId, readId, readMoment, readPrice, readText, readWholeNumber } from '../../utils/readBody.js';
 
 /**
  * Doctors: the active accounts with the DOCTOR role, what patients are told
@@ -16,6 +16,7 @@ export function toDoctor({ doctorProfile, ...doctor }) {
   return {
     ...doctor,
     ...profile,
+    consultationFee: Number(profile.consultationFee),
     hours: hours.map((row) => ({ weekday: row.weekday, start: toTime(row.startMinute), end: toTime(row.endMinute) })),
   };
 }
@@ -84,6 +85,7 @@ export async function updateDoctor(hospitalId, doctorId, body) {
     qualification: readText(body, 'qualification', 'Qualification', { maxLength: 200 }),
     registrationNo: readText(body, 'registrationNo', 'Council registration number', { maxLength: 60 }),
     slotMinutes: readWholeNumber(body.slotMinutes, 'Minutes per appointment', { min: 5, max: 240 }),
+    consultationFee: readPrice(body.consultationFee ?? 0, 'Consultation fee'),
   };
   const hours = readHours(body.hours);
 
