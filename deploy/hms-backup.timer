@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up HMS Evolve every night
+
+[Timer]
+OnCalendar=*-*-* 02:00:00 Asia/Kathmandu
+# If the computer was off at that time, back up when it starts.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

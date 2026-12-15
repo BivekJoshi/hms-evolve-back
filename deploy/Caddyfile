@@ -1,0 +1,38 @@
+# The web server in front of HMS Evolve: https, the pages, and /api to the app.
+# Replace hms.example.com with the site's address, as in CLIENT_URL.
+hms.example.com {
+	# In a hospital without a public address, remove the "#" below. Every computer
+	# then has to trust this server once: see DEPLOY.md.
+	# tls internal
+
+	encode zstd gzip
+
+	# The app sets its own headers on /api.
+	@site not path /api/*
+	header @site {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy same-origin
+	}
+
+	handle /api/* {
+		reverse_proxy 127.0.0.1:5000
+	}
+
+	# The files of one version. Their names change with every version, so browsers
+	# may keep them, and one that is gone must answer "not found", not a page.
+	handle /assets/* {
+		root * /srv/hms/HMS-Frontend/dist
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+
+	# Every other address is a page of the app.
+	handle {
+		root * /srv/hms/HMS-Frontend/dist
+		try_files {path} /index.html
+		header Cache-Control no-cache
+		header Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		file_server
+	}
+}

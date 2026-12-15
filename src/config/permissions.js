@@ -6,7 +6,7 @@
  * A new feature adds its codes here and to the roles that should have them.
  */
 const ROLE_PERMISSIONS = {
-  SUPER_ADMIN: ['verification:review', 'plan:manage'],
+  SUPER_ADMIN: ['verification:review', 'plan:manage', 'demo:answer'],
   ADMIN: [
     'dashboard:view',
     'kyb:manage',

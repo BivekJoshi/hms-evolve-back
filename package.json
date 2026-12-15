@@ -13,6 +13,9 @@
     "prisma:generate": "prisma generate",
     "postinstall": "prisma generate",
     "db:seed": "node prisma/seed.js",
+    "db:backup": "node scripts/backup.js",
+    "db:restore": "node scripts/restore.js",
+    "mail:check": "node scripts/checkMail.js",
     "pretest": "node test/prepareDatabase.js",
     "test": "node --test --test-concurrency=1 test/*.test.js"
   },
@@ -27,11 +30,11 @@
     "helmet": "^9.0.0",
     "jsonwebtoken": "^9.0.3",
     "multer": "^2.5.0",
-    "nodemailer": "^9.1.1"
+    "nodemailer": "^9.1.1",
+    "prisma": "^6.19.3"
   },
   "devDependencies": {
-    "nodemon": "^3.1.14",
-    "prisma": "^6.19.3"
+    "nodemon": "^3.1.14"
   },
   "prisma": {
     "seed": "node prisma/seed.js"

@@ -14,6 +14,12 @@ if (isProd && (process.env.JWT_SECRET || '').length < 32) {
   throw new Error('JWT_SECRET must be at least 32 characters in production.');
 }
 
+// Reset links point here, changes sent from anywhere else are refused, and over
+// plain http browsers would drop the sign-in cookie.
+if (isProd && !/^https:\/\//.test(process.env.CLIENT_URL || '')) {
+  throw new Error('CLIENT_URL must be the site\'s https:// address in production.');
+}
+
 /** `https://app.example.com/` -> `https://app.example.com`: exactly what browsers send as Origin. */
 const clientUrl = new URL(process.env.CLIENT_URL || 'http://localhost:5173').origin;
 
@@ -22,6 +28,10 @@ export const env = {
   isProd,
   isDev: !isProd,
   port: Number(process.env.PORT) || 5000,
+  // In production only the web server on the same machine may connect. Anyone who
+  // reached the app directly could claim any address and get around the limits on
+  // guessing passwords.
+  host: process.env.HOST || (isProd ? '127.0.0.1' : undefined),
   clientUrl,
   // How many reverse proxies (nginx, a load balancer) sit in front of the app.
   // Wrong, and every visitor seems to come from the proxy's own address.
@@ -43,6 +53,12 @@ export const env = {
   uploads: {
     dir: process.env.UPLOAD_DIR || 'uploads',
     maxFileMb: Number(process.env.UPLOAD_MAX_FILE_MB) || 5,
+  },
+  // npm run db:backup
+  backup: {
+    dir: process.env.BACKUP_DIR || 'backups',
+    keepDays: Number(process.env.BACKUP_KEEP_DAYS) || 30,
+    alertEmail: process.env.BACKUP_ALERT_EMAIL,
   },
   seed: {
     superAdminEmail: process.env.SEED_SUPERADMIN_EMAIL,

@@ -1,0 +1,21 @@
+[Unit]
+Description=HMS Evolve
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+User=hms
+WorkingDirectory=/srv/hms/HMS-Backend
+ExecStart=/usr/bin/node src/server.js
+Restart=always
+RestartSec=3
+
+# The app may write only to its uploads folder.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/hms
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

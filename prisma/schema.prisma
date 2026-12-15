@@ -143,6 +143,21 @@ model Plan {
   @@map("plans")
 }
 
+/// Someone who asked for a demo on the landing page. One open request per address
+/// (a partial unique index in the migration).
+model DemoRequest {
+  id           Int       @id @default(autoincrement())
+  email        String    @db.VarChar(255)
+  createdAt    DateTime  @default(now()) @map("created_at")
+  answeredAt   DateTime? @map("answered_at")
+  answeredById Int?      @map("answered_by_id")
+
+  answeredBy User? @relation(fields: [answeredById], references: [id], onDelete: SetNull)
+
+  @@index([answeredAt, createdAt])
+  @@map("demo_requests")
+}
+
 model User {
   id         Int       @id @default(autoincrement())
   hospitalId Int?      @map("hospital_id")
@@ -188,6 +203,7 @@ model User {
   chargesCancelled AdmissionCharge[]   @relation("ChargeCancelledBy")
   insuranceAdded   PatientInsurance[]  @relation("InsuranceAddedBy")
   insuranceRemoved PatientInsurance[]  @relation("InsuranceRemovedBy")
+  demosAnswered    DemoRequest[]
 
   @@index([hospitalId])
   @@map("users")

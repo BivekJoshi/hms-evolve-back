@@ -54,3 +54,32 @@ test('ids that are not real ids get a clear answer, not a server fault', async (
   }
   assert.equal((await browser().get('/nothing-here')).status, 404);
 });
+
+test('asking for a demo reaches the platform admin once, until it is answered', async () => {
+  const platform = await newSuperAdmin();
+  const { me: hospitalAdmin } = await newAdmin();
+  const visitor = browser();
+  const ask = (email) => visitor.post('/demo-requests', { email });
+  assert.equal((await ask('not an address')).status, 400);
+  assert.equal((await ask(' Director@Hospital.test ')).status, 201);
+  assert.equal((await ask('director@hospital.test')).status, 201);
+  assert.equal((await ask('second@hospital.test')).status, 201);
+
+  assert.equal((await visitor.get('/platform/demo-requests')).status, 401);
+  assert.equal((await hospitalAdmin.get('/platform/demo-requests')).status, 403);
+  const { rows, total } = await platform.get('/platform/demo-requests');
+  assert.equal(total, 2);
+  assert.deepEqual(rows.map((row) => row.email), ['director@hospital.test', 'second@hospital.test']);
+
+  const answer = (id, answered) => platform.patch(`/platform/demo-requests/${id}`, { answered });
+  const { demo } = await answer(rows[0].id, true);
+  assert.ok(demo.answeredAt);
+  assert.equal(demo.answeredBy.name, 'Platform');
+  assert.deepEqual((await platform.get('/platform/demo-requests')).rows.map((row) => row.email), ['second@hospital.test', 'director@hospital.test']);
+
+  assert.equal((await ask('director@hospital.test')).status, 201);
+  assert.equal((await platform.get('/platform/demo-requests')).total, 3);
+  assert.equal((await answer(rows[0].id, false)).status, 409);
+  assert.equal((await answer(rows[1].id, 'yes')).status, 400);
+  assert.equal((await answer(999999, true)).status, 404);
+});

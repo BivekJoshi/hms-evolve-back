@@ -3,7 +3,8 @@ import { env } from '../config/env.js';
 
 const { host, port, user, pass, from } = env.mail;
 
-const transport = host
+/** The mail server's connection; null without SMTP settings. */
+export const transport = host
   ? nodemailer.createTransport({
       host,
       port,

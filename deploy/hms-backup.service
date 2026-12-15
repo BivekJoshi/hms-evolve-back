@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up HMS Evolve
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=hms
+WorkingDirectory=/srv/hms/HMS-Backend
+ExecStart=/usr/bin/node scripts/backup.js
+Nice=19
