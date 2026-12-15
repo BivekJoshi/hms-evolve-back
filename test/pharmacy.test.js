@@ -314,3 +314,26 @@ test('privacy: the pharmacy sees medicines but no notes; everyone else sees amou
   const theirs = await other.prescribe([{ name: 'ok' }]);
   assert.equal((await other.doctor.me.put(`${theirs.path}/consultation`, { medicines: [{ medicineId: medicine.id, name: 'x' }] })).status, 400);
 });
+
+test("a day's queue is the day in Nepal, whatever zone the database server is in", async () => {
+  const [{ zone }] = await prisma.$queryRaw`SELECT current_setting('TimeZone') AS zone`;
+  assert.equal(zone, 'UTC');
+  const { admin, hospitalId } = await newHospital();
+  const doctor = await newDoctor(admin);
+  const { me: desk } = await newStaff(admin, 'RECEPTIONIST');
+  const { me: pharmacist } = await newStaff(admin, 'PHARMACIST');
+  const finish = async (name, finishedAt) => {
+    const { id: patientId } = await newPatient(desk, { name });
+    const { appointment } = await desk.post('/hospital/appointments/walk-in', { patientId, doctorId: doctor.id });
+    const { id } = await prisma.consultation.create({
+      data: { hospitalId, patientId, appointmentId: appointment.id, doctorId: doctor.id, medicines: { create: { position: 1, name: 'Zinc' } } },
+    });
+    await prisma.consultation.update({ where: { id }, data: { finishedAt } });
+  };
+  await finish('Just after midnight', new Date('2026-04-01T00:05:00+05:45'));
+  await finish('Just before midnight', new Date('2026-04-01T23:55:00+05:45'));
+  await finish('The day before', new Date('2026-03-31T23:55:00+05:45'));
+  const names = async (day) => (await pharmacist.get(`/hospital/pharmacy/prescriptions?day=${day}`)).rows.map((row) => row.patient.name);
+  assert.deepEqual(await names('2026-04-01'), ['Just after midnight', 'Just before midnight']);
+  assert.deepEqual(await names('2026-03-31'), ['The day before']);
+});
