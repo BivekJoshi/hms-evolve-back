@@ -4,6 +4,7 @@ import { consultationSelect, vitalsSelect } from '../../lib/selects.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { fromDateColumn } from '../../utils/localTime.js';
 import { findAppointment } from './appointment.service.js';
+import { orderSelect, toOrder } from './labOrder.service.js';
 
 /**
  * A visit: one appointment and the medical records around it, read together so
@@ -13,6 +14,7 @@ import { findAppointment } from './appointment.service.js';
  */
 
 const HISTORY_LENGTH = 10;
+const LAB_LENGTH = 20;
 
 const toVitals = ({ recordedBy, temperature, weight, ...reading }) => ({
   ...reading,
@@ -43,15 +45,22 @@ export function assertArrived(appointment) {
   }
 }
 
-/** The doctor's part: their notes on this visit, and what happened on earlier ones. */
+/** The doctor's part: their notes on this visit, what happened on earlier ones, and the patient's lab tests. */
 async function readNotes(hospitalId, { id, patient }) {
   const earlier = { hospitalId, patientId: patient.id, finishedAt: { not: null }, appointmentId: { not: id } };
-  const [consultation, history, historyTotal] = await Promise.all([
+  const [consultation, history, historyTotal, labOrders] = await Promise.all([
     prisma.consultation.findUnique({ where: { appointmentId: id }, select: consultationSelect }),
     prisma.consultation.findMany({ where: earlier, select: consultationSelect, orderBy: { finishedAt: 'desc' }, take: HISTORY_LENGTH }),
     prisma.consultation.count({ where: earlier }),
+    // This visit's orders wherever they stand, and finished ones from any other time.
+    prisma.labOrder.findMany({
+      where: { hospitalId, patientId: patient.id, status: { not: 'CANCELLED' }, OR: [{ appointmentId: id }, { status: 'DONE' }] },
+      select: orderSelect,
+      orderBy: { id: 'desc' },
+      take: LAB_LENGTH,
+    }),
   ]);
-  return { consultation: consultation && toConsultation(consultation), history: history.map(toConsultation), historyTotal };
+  return { consultation: consultation && toConsultation(consultation), history: history.map(toConsultation), historyTotal, labOrders: labOrders.map((order) => toOrder(order, 'lab')) };
 }
 
 export async function openVisit(user, appointmentId) {

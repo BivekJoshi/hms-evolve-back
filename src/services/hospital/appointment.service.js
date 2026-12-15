@@ -19,8 +19,16 @@ import { freeSlots } from './slot.service.js';
  * visibleTo(), which keeps hospitals apart and shows a doctor only their own.
  */
 
+/** Where a visit's lab tests stand, without saying which tests: something to pay, in the lab, or all ready. */
+function labProgress(orders) {
+  const has = (...statuses) => orders.some((order) => statuses.includes(order.status));
+  if (has('UNPAID')) return 'TO_PAY';
+  if (has('WAITING', 'SAMPLED')) return 'IN_LAB';
+  return has('DONE') ? 'READY' : null;
+}
+
 /** Everything the ticket shows, so no screen needs a second request for it. */
-export function toAppointment({ patient, doctor, paidBill, hospital, consultation, ...appointment }) {
+export function toAppointment({ patient, doctor, paidBill, hospital, consultation, labOrders, ...appointment }) {
   const consultationFee = Number(doctor.doctorProfile?.consultationFee ?? 0);
   // Patients pay before they are seen: until then there is no check-in.
   const paymentDue = appointment.status === 'BOOKED' && !paidBill && consultationFee > 0;
@@ -33,6 +41,7 @@ export function toAppointment({ patient, doctor, paidBill, hospital, consultatio
       ? calculateBill([{ kind: 'CONSULTATION', quantity: 1, unitPrice: consultationFee }], hospital.taxRules).total
       : 0,
     visitStarted: Boolean(consultation),
+    lab: labProgress(labOrders),
     followUpOn: consultation?.finishedAt ? fromDateColumn(consultation.followUpOn) : null,
     patient: { ...patient, dateOfBirth: fromDateColumn(patient.dateOfBirth) },
     doctor: { id: doctor.id, name: doctor.name, specialty: doctor.doctorProfile?.specialty ?? null },

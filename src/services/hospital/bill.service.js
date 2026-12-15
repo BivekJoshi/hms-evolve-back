@@ -23,21 +23,26 @@ import { listTaxRules } from './taxRule.service.js';
 const MAX_ITEMS = 30;
 
 /**
- * A bill as this person may see it. Medicine names tell what someone is treated
- * for, so outside the pharmacy those lines just say "Medicine".
+ * A bill as this person may see it. Names of medicines and tests tell what
+ * someone is treated for, so those lines just say "Medicine" outside the pharmacy,
+ * and "Lab test" unless the front desk ordered them itself.
  */
-export function toBill(user, { lines, refund, createdBy, dispense, ...bill }) {
-  const seesMedicines = permissionsOf(user.role).includes('pharmacy:dispense');
+export function toBill(user, { lines, refund, createdBy, dispense, labOrder, ...bill }) {
+  const hidden = {
+    MEDICINE: permissionsOf(user.role).includes('pharmacy:dispense') ? null : 'Medicine',
+    LAB: labOrder?.appointmentId === null ? null : 'Lab test',
+  };
   const money = (row, fields) => Object.fromEntries(fields.map((field) => [field, Number(row[field])]));
   return {
     ...bill,
     ...money(bill, ['subtotal', 'discount', 'taxTotal', 'total']),
     createdBy: createdBy.name,
     isPharmacy: Boolean(dispense),
+    labOrderId: labOrder?.id ?? null,
     lines: lines.map((line) => ({
       ...line,
       ...money(line, ['unitPrice', 'amount']),
-      description: line.kind === 'MEDICINE' && !seesMedicines ? 'Medicine' : line.description,
+      description: hidden[line.kind] ?? line.description,
     })),
     refund: refund && { ...refund, amount: Number(refund.amount), createdBy: refund.createdBy.name },
   };
@@ -60,14 +65,14 @@ async function readServiceLines(hospitalId, items = []) {
 
 /**
  * Check a payment and work out its bill. `consultation` is `{ doctorName, fee }`
- * when the fee is part of it, `medicineLines` what the pharmacy gives out.
+ * when the fee is part of it, `otherLines` medicines given out or lab tests.
  * `payment` is what the desk sent:
  * `{ services, discount, discountReason, method, reference, requestKey, expectedTotal }`.
  * Taking it needs `permission`.
  */
 export async function prepareBill(
   user,
-  { patientId = null, customerName = null, appointmentId = null, consultation, medicineLines = [], payment, permission = 'bill:create' },
+  { patientId = null, customerName = null, appointmentId = null, consultation, otherLines = [], payment, permission = 'bill:create' },
 ) {
   const allowed = permissionsOf(user.role);
   if (!allowed.includes(permission)) throw ApiError.forbidden('You do not have permission to take payments', { code: 'NOT_ALLOWED' });
@@ -82,7 +87,7 @@ export async function prepareBill(
   const lines = [
     ...(consultation ? [{ kind: 'CONSULTATION', description: `Consultation: ${consultation.doctorName}`, quantity: 1, unitPrice: consultation.fee }] : []),
     ...serviceLines,
-    ...medicineLines,
+    ...otherLines,
   ];
   if (!lines.length) throw ApiError.badRequest('Add at least one service to the bill');
 
@@ -265,8 +270,16 @@ export async function refundBill(user, id, body) {
       if (paidFor?.status === 'CHECKED_IN') {
         throw ApiError.conflict('This patient is waiting to be seen. Cancel the appointment first, then refund.', { code: 'PATIENT_WAITING' });
       }
+      const [order] = await tx.$queryRaw`SELECT id, status FROM lab_orders WHERE paid_bill_id = ${id} FOR UPDATE`;
+      if (order?.status === 'SAMPLED') {
+        throw ApiError.conflict('The lab is working on these tests. They can be refunded before a sample is taken, or once they are done.', { code: 'LAB_WORKING' });
+      }
       await tx.refund.create({ data: { hospitalId: user.hospitalId, billId: id, amount: bill.total, method, reason, createdById: user.id } });
       await tx.appointment.updateMany({ where: { paidBillId: id }, data: { paidBillId: null } });
+      if (order) {
+        const status = order.status === 'WAITING' ? 'UNPAID' : order.status;
+        await tx.labOrder.update({ where: { id: order.id }, data: { paidBillId: null, status } });
+      }
     });
   } catch (error) {
     if (error.code === 'P2002') throw alreadyRefunded();

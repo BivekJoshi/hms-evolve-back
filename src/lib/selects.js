@@ -119,6 +119,7 @@ export const appointmentSelect = {
   paidBill: { select: { id: true, billNo: true, total: true } },
   // Only how far the visit is and when to come back, never what was written.
   consultation: { select: { finishedAt: true, followUpOn: true } },
+  labOrders: { select: { status: true } },
   // To tell the patient what they will pay, tax included.
   hospital: { select: { taxRules: { where: { isActive: true }, select: { name: true, ratePercent: true, appliesTo: true } } } },
 };
@@ -174,6 +175,7 @@ export const billSelect = {
   customerName: true,
   patient: { select: { id: true, patientNo: true, name: true, phone: true } },
   dispense: { select: { id: true } },
+  labOrder: { select: { id: true, appointmentId: true } },
   createdBy: { select: { name: true } },
   lines: {
     select: { id: true, kind: true, description: true, quantity: true, unitPrice: true, amount: true, taxIncluded: true },

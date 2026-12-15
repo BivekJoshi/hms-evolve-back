@@ -255,7 +255,7 @@ async function writeDispense(user, body) {
     customerName,
     payment: body.payment ?? {},
     permission: 'pharmacy:dispense',
-    medicineLines: [...perMedicine.values()].map(({ medicine, quantity }) => ({
+    otherLines: [...perMedicine.values()].map(({ medicine, quantity }) => ({
       kind: 'MEDICINE',
       description: fullName(medicine),
       quantity,

@@ -34,6 +34,7 @@ import {
   uploadMyDocument,
   viewMyDocument,
 } from '../controllers/hospital/kyb.controller.js';
+import { cancelFromVisit, orderFromVisit } from '../controllers/hospital/labOrder.controller.js';
 import { addPatient, editPatient, getOnePatient, getPatients } from '../controllers/hospital/patient.controller.js';
 import { addStaff, editStaff, getStaff } from '../controllers/hospital/staff.controller.js';
 import {
@@ -48,13 +49,14 @@ import { requireAuth, requireHospital, requirePermission } from '../middleware/a
 import { idParam } from '../middleware/idParam.js';
 import { kybGate } from '../middleware/kybGate.js';
 import { receiveDocument } from '../middleware/upload.js';
+import labRoutes from './lab.routes.js';
 import pharmacyRoutes from './pharmacy.routes.js';
 
 /** Routes for a signed-in hospital account. Mounted at /api/hospital. */
 const router = Router();
 
 router.use(requireAuth, requireHospital);
-for (const name of ['documentId', 'accountId', 'staffId', 'departmentId', 'doctorId', 'timeOffId', 'patientId', 'appointmentId', 'taxRuleId', 'serviceId', 'billId', 'allergyId']) {
+for (const name of ['documentId', 'accountId', 'staffId', 'departmentId', 'doctorId', 'timeOffId', 'patientId', 'appointmentId', 'taxRuleId', 'serviceId', 'billId', 'allergyId', 'orderId']) {
   router.param(name, idParam);
 }
 
@@ -123,6 +125,8 @@ router.post('/appointments/:appointmentId/allergies', bedside, addPatientAllergy
 router.delete('/appointments/:appointmentId/allergies/:allergyId', bedside, deletePatientAllergy);
 router.put('/appointments/:appointmentId/consultation', doctorOnly, putConsultation);
 router.post('/appointments/:appointmentId/consultation/notes', doctorOnly, addConsultationNote);
+router.post('/appointments/:appointmentId/lab-orders', doctorOnly, orderFromVisit);
+router.post('/appointments/:appointmentId/lab-orders/:orderId/cancel', doctorOnly, cancelFromVisit);
 
 // Tax rules and the price list, set up by the admin
 router.use(['/tax-rules', '/services'], requirePermission('billing:setup'));
@@ -140,8 +144,9 @@ router.post('/bills', requirePermission('bill:create'), addBill);
 router.get('/bills/:billId', requirePermission('bill:view'), getOneBill);
 router.post('/bills/:billId/refund', requirePermission('bill:refund'), refund);
 
-// Pharmacy
+// Pharmacy and laboratory
 router.use('/pharmacy', pharmacyRoutes);
+router.use('/lab', labRoutes);
 
 // Tickets
 router.get('/tickets/:code', requirePermission('appointment:check-in'), getTicket);

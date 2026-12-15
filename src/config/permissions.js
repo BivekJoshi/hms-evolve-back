@@ -26,11 +26,14 @@ const ROLE_PERMISSIONS = {
     'billing:setup', // price list and tax rules
     'medicine:view',
     'medicine:manage', // the medicine list and its stock
+    'lab:tests', // the list of tests
+    'lab:view',
+    'lab:order',
   ],
   // A doctor sees only their own appointments (appointment.service.js), and so
   // only the medical records of patients who come to them. Nobody else reads
   // consultations: not the front desk, and not the hospital's admin.
-  DOCTOR: ['dashboard:view', 'appointment:view', 'appointment:complete', 'vitals:record', 'consultation:write', 'medicine:view'],
+  DOCTOR: ['dashboard:view', 'appointment:view', 'appointment:complete', 'vitals:record', 'consultation:write', 'medicine:view', 'lab:order'],
   NURSE: ['dashboard:view', 'appointment:view', 'vitals:record'], // and allergies
   RECEPTIONIST: [
     'dashboard:view',
@@ -42,11 +45,13 @@ const ROLE_PERMISSIONS = {
     'appointment:complete',
     'bill:create',
     'bill:view',
+    'lab:view', // orders to be paid; test names only for those the desk made (labOrder.service.js)
+    'lab:order',
   ],
   // Pharmacists see prescriptions, allergies and weight, not the doctor's notes
   // (pharmacy.service.js).
   PHARMACIST: ['dashboard:view', 'medicine:view', 'medicine:manage', 'pharmacy:dispense', 'bill:view'],
-  LAB_TECHNICIAN: ['dashboard:view'],
+  LAB_TECHNICIAN: ['dashboard:view', 'lab:tests', 'lab:view', 'lab:work'],
   ACCOUNTANT: ['dashboard:view', 'bill:view', 'bill:refund'],
   STAFF: ['dashboard:view'],
 };

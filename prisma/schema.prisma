@@ -70,6 +70,8 @@ model Hospital {
   lastPatientNo Int            @default(0) @map("last_patient_no")
   /// The last bill number given out, raised the same way. No number is skipped.
   lastBillNo    Int            @default(0) @map("last_bill_no")
+  /// The last number put on a lab sample.
+  lastSampleNo  Int            @default(0) @map("last_sample_no")
   createdAt     DateTime       @default(now()) @map("created_at")
   updatedAt     DateTime       @default(now()) @updatedAt @map("updated_at")
 
@@ -92,6 +94,9 @@ model Hospital {
   stockBatches   StockBatch[]
   stockMovements StockMovement[]
   dispenses      Dispense[]
+  labTests       LabTest[]
+  labOrders      LabOrder[]
+  labSamples     LabSample[]
 
   @@index([planId])
   @@map("hospitals")
@@ -161,6 +166,10 @@ model User {
   visitNotes       ConsultationNote[]
   stockMovements   StockMovement[]
   dispenses        Dispense[]
+  labOrders        LabOrder[]
+  samplesTaken     LabSample[]         @relation("SampleTakenBy")
+  samplesRejected  LabSample[]         @relation("SampleRejectedBy")
+  labReports       LabReport[]
 
   @@index([hospitalId])
   @@map("users")
@@ -376,6 +385,7 @@ model Patient {
   vitalSigns    VitalSigns[]
   allergies     Allergy[]
   dispenses     Dispense[]
+  labOrders     LabOrder[]
 
   @@unique([hospitalId, patientNo])
   @@index([hospitalId, phone])
@@ -433,6 +443,7 @@ model Appointment {
   bills        Bill[]        @relation("AppointmentBills")
   consultation Consultation?
   vitalSigns   VitalSigns[]
+  labOrders    LabOrder[]
 
   @@unique([hospitalId, bookingCode])
   @@unique([doctorId, tokenDay, tokenNo])
@@ -463,6 +474,7 @@ enum BillLineKind {
   CONSULTATION
   SERVICE
   MEDICINE
+  LAB
 }
 
 enum TaxScope {
@@ -470,6 +482,7 @@ enum TaxScope {
   CONSULTATION
   SERVICE
   MEDICINE
+  LAB
 }
 
 /// A tax the hospital adds to its bills, set by its admin. No active rule, no tax.
@@ -549,6 +562,7 @@ model Bill {
   lines       BillLine[]
   refund      Refund?
   dispense    Dispense?
+  labOrder    LabOrder?
 
   @@unique([hospitalId, billNo])
   @@unique([hospitalId, requestKey])
@@ -876,4 +890,192 @@ model DispenseLine {
   @@index([prescribedId])
   @@index([batchId])
   @@map("dispense_lines")
+}
+
+// -----------------------------------------------------------------------------
+// Laboratory. An order is paid before a sample is taken, and no result is
+// entered without one. Results are only added: a correction is a new report that
+// replaces the one before it, which stays on record.
+// -----------------------------------------------------------------------------
+
+enum SampleType {
+  BLOOD
+  URINE
+  STOOL
+  SPUTUM
+  SWAB
+  OTHER
+}
+
+/// A test on the hospital's list, such as a blood count.
+model LabTest {
+  id         Int        @id @default(autoincrement())
+  hospitalId Int        @map("hospital_id")
+  name       String     @db.VarChar(160)
+  sample     SampleType
+  /// Before tax.
+  price      Decimal    @db.Decimal(12, 2)
+  isActive   Boolean    @default(true) @map("is_active")
+  createdAt  DateTime   @default(now()) @map("created_at")
+  updatedAt  DateTime   @default(now()) @updatedAt @map("updated_at")
+
+  hospital Hospital       @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  parts    LabTestPart[]
+  ordered  LabOrderTest[]
+
+  @@unique([hospitalId, name])
+  @@map("lab_tests")
+}
+
+/// One thing a test measures. A blood count has several. Results copy what they
+/// need from here, so editing a part never changes an old report.
+model LabTestPart {
+  id         Int      @id @default(autoincrement())
+  testId     Int      @map("test_id")
+  position   Int
+  name       String   @db.VarChar(120)
+  unit       String   @default("") @db.VarChar(30)
+  /// Answered in words ("Negative"), with the usual answer; no ranges then.
+  isText     Boolean  @default(false) @map("is_text")
+  normalText String?  @map("normal_text") @db.VarChar(120)
+  menLow     Decimal? @map("men_low") @db.Decimal(14, 4)
+  menHigh    Decimal? @map("men_high") @db.Decimal(14, 4)
+  womenLow   Decimal? @map("women_low") @db.Decimal(14, 4)
+  womenHigh  Decimal? @map("women_high") @db.Decimal(14, 4)
+  childLow   Decimal? @map("child_low") @db.Decimal(14, 4)
+  childHigh  Decimal? @map("child_high") @db.Decimal(14, 4)
+
+  test LabTest @relation(fields: [testId], references: [id], onDelete: Cascade)
+
+  @@unique([testId, position])
+  @@map("lab_test_parts")
+}
+
+/// UNPAID → WAITING (for a sample) → SAMPLED → DONE, or CANCELLED before a
+/// sample. A rejected sample takes it back to WAITING.
+enum LabOrderStatus {
+  UNPAID
+  WAITING
+  SAMPLED
+  DONE
+  CANCELLED
+}
+
+model LabOrder {
+  id            Int            @id @default(autoincrement())
+  hospitalId    Int            @map("hospital_id")
+  patientId     Int            @map("patient_id")
+  /// The visit it was ordered in; null when the front desk ordered it for
+  /// someone who came only for tests.
+  appointmentId Int?           @map("appointment_id")
+  orderedById   Int            @map("ordered_by_id")
+  isUrgent      Boolean        @default(false) @map("is_urgent")
+  /// For the lab: "Fasting", or who sent the patient.
+  note          String?        @db.VarChar(255)
+  status        LabOrderStatus @default(UNPAID)
+  cancelReason  String?        @map("cancel_reason") @db.VarChar(255)
+  /// The bill that paid for it. Empty again if it is refunded.
+  paidBillId    Int?           @unique @map("paid_bill_id")
+  createdAt     DateTime       @default(now()) @map("created_at")
+  doneAt        DateTime?      @map("done_at")
+
+  hospital    Hospital       @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  patient     Patient        @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  appointment Appointment?   @relation(fields: [appointmentId], references: [id], onDelete: Restrict)
+  orderedBy   User           @relation(fields: [orderedById], references: [id], onDelete: Restrict)
+  paidBill    Bill?          @relation(fields: [paidBillId], references: [id], onDelete: Restrict)
+  tests       LabOrderTest[]
+  samples     LabSample[]
+
+  @@index([hospitalId, status])
+  @@index([patientId])
+  @@index([appointmentId])
+  @@map("lab_orders")
+}
+
+/// Name, sample and price are copied when it is ordered.
+model LabOrderTest {
+  id      Int        @id @default(autoincrement())
+  orderId Int        @map("order_id")
+  testId  Int        @map("test_id")
+  name    String     @db.VarChar(160)
+  sample  SampleType
+  price   Decimal    @db.Decimal(12, 2)
+
+  order   LabOrder    @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  test    LabTest     @relation(fields: [testId], references: [id], onDelete: Restrict)
+  reports LabReport[]
+
+  @@unique([orderId, testId])
+  @@map("lab_order_tests")
+}
+
+model LabSample {
+  id           Int        @id @default(autoincrement())
+  hospitalId   Int        @map("hospital_id")
+  orderId      Int        @map("order_id")
+  type         SampleType
+  /// On the label: 1, 2, 3… within the hospital.
+  sampleNo     Int        @map("sample_no")
+  takenById    Int        @map("taken_by_id")
+  takenAt      DateTime   @default(now()) @map("taken_at")
+  /// Spilt, too little, wrong tube: another one is needed.
+  rejectedAt   DateTime?  @map("rejected_at")
+  rejectedById Int?       @map("rejected_by_id")
+  rejectReason String?    @map("reject_reason") @db.VarChar(255)
+
+  hospital   Hospital @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  order      LabOrder @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  takenBy    User     @relation("SampleTakenBy", fields: [takenById], references: [id], onDelete: Restrict)
+  rejectedBy User?    @relation("SampleRejectedBy", fields: [rejectedById], references: [id], onDelete: Restrict)
+
+  @@unique([hospitalId, sampleNo])
+  @@index([orderId])
+  @@map("lab_samples")
+}
+
+/// The results of one test, as entered at one time. The highest version counts.
+model LabReport {
+  id          Int      @id @default(autoincrement())
+  orderTestId Int      @map("order_test_id")
+  version     Int
+  /// Why it replaces the one before; empty on the first.
+  reason      String?  @db.VarChar(255)
+  enteredById Int      @map("entered_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  orderTest LabOrderTest @relation(fields: [orderTestId], references: [id], onDelete: Restrict)
+  enteredBy User         @relation(fields: [enteredById], references: [id], onDelete: Restrict)
+  results   LabResult[]
+
+  @@unique([orderTestId, version])
+  @@map("lab_reports")
+}
+
+enum ResultFlag {
+  NORMAL
+  LOW
+  HIGH
+  /// In words, and not the usual answer.
+  UNUSUAL
+}
+
+/// One measured value, with the range it was judged against at the time.
+model LabResult {
+  id         Int         @id @default(autoincrement())
+  reportId   Int         @map("report_id")
+  position   Int
+  name       String      @db.VarChar(120)
+  unit       String      @default("") @db.VarChar(30)
+  value      String      @db.VarChar(255)
+  low        Decimal?    @db.Decimal(14, 4)
+  high       Decimal?    @db.Decimal(14, 4)
+  normalText String?     @map("normal_text") @db.VarChar(120)
+  /// Null when there is nothing to judge it by.
+  flag       ResultFlag?
+
+  report LabReport @relation(fields: [reportId], references: [id], onDelete: Restrict)
+
+  @@unique([reportId, position])
+  @@map("lab_results")
 }
