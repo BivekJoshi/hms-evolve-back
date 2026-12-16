@@ -1,5 +1,6 @@
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
+import { fromDateColumn } from '../../utils/localTime.js';
 import { readFlag, readPrice, readText, readWholeNumber } from '../../utils/readBody.js';
 
 /**
@@ -26,7 +27,7 @@ export async function listWards(user) {
           isActive: true,
           stays: {
             where: { endedAt: null },
-            select: { admission: { select: { id: true, readyAt: true, patient: { select: { name: true, gender: true } } } } },
+            select: { admission: { select: { id: true, readyAt: true, homeOn: true, patient: { select: { name: true, gender: true } } } } },
           },
         },
         orderBy: { id: 'asc' },
@@ -41,7 +42,7 @@ export async function listWards(user) {
     beds: ward.beds.map(({ stays: [stay], ...bed }) => ({
       ...bed,
       patient: stay
-        ? { admissionId: stay.admission.id, name: stay.admission.patient.name, gender: stay.admission.patient.gender, isReady: Boolean(stay.admission.readyAt) }
+        ? { admissionId: stay.admission.id, name: stay.admission.patient.name, gender: stay.admission.patient.gender, isReady: Boolean(stay.admission.readyAt), homeOn: fromDateColumn(stay.admission.homeOn) }
         : null,
     })),
   }));

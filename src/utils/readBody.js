@@ -1,5 +1,5 @@
 import { ApiError } from './ApiError.js';
-import { isDay } from './localTime.js';
+import { isDay, localDay } from './localTime.js';
 
 /** Reading request bodies: each reader returns a clean value or throws a 400 that names the field. */
 
@@ -52,6 +52,23 @@ export function readId(value, message) {
 export function readDay(value, label) {
   if (!isDay(value)) throw ApiError.badRequest(`${label} must be a date like 2026-12-15`);
   return value;
+}
+
+/** A day that has come, or null when blank. */
+export function readPastDay(body, field, label) {
+  if (!body[field]) return null;
+  const day = readDay(body[field], label);
+  if (day > localDay()) throw ApiError.badRequest(`${label} can't be in the future`);
+  if (day < '1900-01-01') throw ApiError.badRequest(`Check the date: ${label.toLowerCase()}`);
+  return day;
+}
+
+/** Today or a day still to come, or null when blank. */
+export function readComingDay(body, field, label) {
+  if (!body[field]) return null;
+  const day = readDay(body[field], label);
+  if (day < localDay()) throw ApiError.badRequest(`${label} can't be in the past`);
+  return day;
 }
 
 /** A moment, sent as an ISO date and time. */

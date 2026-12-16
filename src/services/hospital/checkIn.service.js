@@ -5,6 +5,7 @@ import { cleanBookingCode } from '../../utils/bookingCode.js';
 import { localDay, sayDay, toDateColumn } from '../../utils/localTime.js';
 import { findAppointment, readBooking, toAppointment, wrongStatus } from './appointment.service.js';
 import { consultationDue, issueBill, oncePerPayment, prepareBill, startBill } from './bill.service.js';
+import { settleBooking } from './patientBooking.service.js';
 import { isOffNow } from './slot.service.js';
 
 /**
@@ -105,6 +106,7 @@ async function createWalkIn(user, { payment, ...body }) {
     const token = await nextToken(tx, doctor.id, localDay(startsAt));
     const data = { ...columns, ...arrival(user), ...token, startsAt, endsAt, isWalkIn: true };
     const { id } = await tx.appointment.create({ data, select: { id: true } });
+    await settleBooking(tx, { id, ...columns });
     if (bill) await issueBill(tx, { ...bill, data: { ...bill.data, appointmentId: id } });
     return toAppointment(await tx.appointment.findUnique({ where: { id }, select: appointmentSelect }));
   });

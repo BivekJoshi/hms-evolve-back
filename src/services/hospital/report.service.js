@@ -5,6 +5,7 @@ import { toPaisa, toRupees } from '../../utils/billMath.js';
 import { bedDays } from '../../utils/bedDays.js';
 import { betweenDays, daysBetween, localDay, OFFSET_MINUTES } from '../../utils/localTime.js';
 import { paginate } from '../../utils/pagination.js';
+import { periodBefore } from '../../utils/period.js';
 import { readDay } from '../../utils/readBody.js';
 import { readTakings } from './bill.service.js';
 import { fullName } from './medicine.service.js';
@@ -18,7 +19,7 @@ import { fullName } from './medicine.service.js';
 const MAX_DAYS = 366;
 
 /** `{ from, to }` from a query; this month so far when nothing is asked for. */
-function readPeriod(query) {
+export function readPeriod(query) {
   const today = localDay();
   const to = query.to ? readDay(query.to, 'The last day') : today;
   const from = query.from ? readDay(query.from, 'The first day') : `${to.slice(0, 8)}01`;
@@ -26,6 +27,16 @@ function readPeriod(query) {
   if (daysBetween(from, to) >= MAX_DAYS) throw ApiError.badRequest('Choose a year at most');
   return { from, to };
 }
+
+/**
+ * A report with `before`: the same figures for the days it is compared with
+ * (utils/period.js), as far as `pick` takes them. Null when there is nothing to compare.
+ */
+export const compared = (report, pick) => async (hospitalId, query) => {
+  const now = await report(hospitalId, query);
+  const days = periodBefore(now);
+  return { ...now, before: days && { ...days, ...pick(await report(hospitalId, days)) } };
+};
 
 const addUp = (rows, field) => toRupees(rows.reduce((sum, row) => sum + toPaisa(row[field]), 0));
 
@@ -126,6 +137,13 @@ const overlap = (firstA, lastA, firstB, lastB) => Math.max(0, daysBetween(firstA
 
 const dayAfter = (day, count) => new Date(Date.parse(day) + count * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
+/** How the stays ended: `{ HOME: 12, REFERRED: 1 }`. Stays from before this was written down are UNKNOWN. */
+function countOutcomes(stays) {
+  const counts = {};
+  for (const { outcome } of stays) counts[outcome ?? 'UNKNOWN'] = (counts[outcome ?? 'UNKNOWN'] ?? 0) + 1;
+  return counts;
+}
+
 /**
  * How the beds were used, ward by ward. `chargedDays` are the days patients pay
  * for, which count the first and the last (utils/bedDays.js). `fullPercent` is the
@@ -147,7 +165,7 @@ export async function bedReport(hospitalId, query) {
     }),
     prisma.admission.findMany({
       where: { hospitalId, status: { in: ['ADMITTED', 'DISCHARGED'] }, admittedAt: { lt }, OR: [{ dischargedAt: null }, { dischargedAt: { gte } }] },
-      select: { admittedAt: true, dischargedAt: true, stays: { select: { bedId: true, startedAt: true, endedAt: true }, orderBy: { id: 'asc' } } },
+      select: { admittedAt: true, dischargedAt: true, outcome: true, stays: { select: { bedId: true, startedAt: true, endedAt: true }, orderBy: { id: 'asc' } } },
     }),
   ]);
 
@@ -188,8 +206,43 @@ export async function bedReport(hospitalId, query) {
     totals: { beds: total('beds'), takenNow: total('takenNow'), chargedDays: total('chargedDays'), fullPercent: percent(total('nights'), total('possible')) },
     admitted: admissions.filter(({ admittedAt }) => admittedAt >= gte).length,
     discharged: left.length,
+    outcomes: countOutcomes(left),
     averageDays: lengths.length ? Math.round((lengths.reduce((sum, days) => sum + days, 0) / lengths.length) * 10) / 10 : null,
   };
+}
+
+// -----------------------------------------------------------------------------
+// Operating rooms
+// -----------------------------------------------------------------------------
+
+/** Minutes after the plan from which an operation counts as late. */
+const LATE_MINUTES = 15;
+
+/**
+ * How each operating room was used. An operation counts on the day it was planned
+ * for. `usedMinutes` run from sign in to sign out; how late operations began is
+ * worked out without emergencies, whose plan is written as they come in.
+ */
+export async function theatreReport(hospitalId, query) {
+  const { from, to } = readPeriod(query);
+  const { gte, lt } = betweenDays(from, to);
+  const rooms = await prisma.$queryRaw`
+    SELECT r.id, r.name, r.is_active AS "isActive",
+           COUNT(s.id) FILTER (WHERE s.status IN ('RECOVERY', 'DONE'))::int AS done,
+           COUNT(s.id) FILTER (WHERE s.status IN ('PLANNED', 'IN_THEATRE'))::int AS open,
+           COUNT(s.id) FILTER (WHERE s.status = 'CANCELLED')::int AS cancelled,
+           COUNT(s.id) FILTER (WHERE s.is_emergency AND s.status IN ('RECOVERY', 'DONE'))::int AS emergencies,
+           COALESCE(SUM(EXTRACT(EPOCH FROM s.ends_at - s.starts_at) / 60) FILTER (WHERE s.out_of_room_at IS NOT NULL), 0)::int AS "plannedMinutes",
+           COALESCE(SUM(EXTRACT(EPOCH FROM s.out_of_room_at - s.in_room_at) / 60), 0)::int AS "usedMinutes",
+           COUNT(s.id) FILTER (WHERE s.in_room_at IS NOT NULL AND NOT s.is_emergency AND s.status <> 'CANCELLED')::int AS timed,
+           COUNT(s.id) FILTER (WHERE s.in_room_at > s.starts_at + make_interval(mins => ${LATE_MINUTES}::int) AND NOT s.is_emergency AND s.status <> 'CANCELLED')::int AS late,
+           ROUND(AVG(EXTRACT(EPOCH FROM s.in_room_at - s.starts_at) / 60) FILTER (WHERE NOT s.is_emergency AND s.status <> 'CANCELLED'))::int AS "averageDelay"
+    FROM operating_rooms r
+    LEFT JOIN surgeries s ON s.room_id = r.id AND s.starts_at >= ${gte} AND s.starts_at < ${lt}
+    WHERE r.hospital_id = ${hospitalId}
+    GROUP BY r.id HAVING r.is_active OR COUNT(s.id) > 0 ORDER BY r.name, r.id`;
+  const sum = (field) => rooms.reduce((total, room) => total + room[field], 0);
+  return { from, to, lateMinutes: LATE_MINUTES, rooms, totals: Object.fromEntries(['done', 'open', 'cancelled', 'emergencies', 'plannedMinutes', 'usedMinutes', 'timed', 'late'].map((field) => [field, sum(field)])) };
 }
 
 // -----------------------------------------------------------------------------
@@ -231,7 +284,7 @@ export async function medicineReport(hospitalId, query) {
     }),
     prisma.$queryRaw`
       SELECT COALESCE(SUM(b.quantity * m.price) FILTER (WHERE b.expires_on >= ${today}::date), 0)::float AS "saleValue",
-             COALESCE(SUM(b.quantity * b.unit_cost) FILTER (WHERE b.expires_on >= ${today}::date), 0)::float AS cost,
+             COALESCE(SUM(b.value) FILTER (WHERE b.expires_on >= ${today}::date), 0)::float AS cost,
              COALESCE(SUM(b.quantity) FILTER (WHERE b.expires_on >= ${today}::date AND b.unit_cost IS NULL), 0)::int AS "withoutCost",
              COALESCE(SUM(b.quantity * m.price) FILTER (WHERE b.expires_on < ${today}::date), 0)::float AS "expiredValue"
       FROM stock_batches b JOIN medicines m ON m.id = b.medicine_id WHERE b.hospital_id = ${hospitalId} AND b.quantity > 0`,

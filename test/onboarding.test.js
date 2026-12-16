@@ -87,6 +87,7 @@ test('asking for a demo reaches the platform admin once, until it is answered', 
 });
 
 test("a hospital's own server takes one hospital, and no demo requests", async () => {
+  await prisma.account.deleteMany();
   await prisma.hospital.deleteMany();
   env.singleHospital = true;
   try {

@@ -2,6 +2,7 @@ import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { localDay, toDateColumn } from '../../utils/localTime.js';
 import { isId, readDay, readText, readWholeNumber } from '../../utils/readBody.js';
+import { answerWarnings, checkMedicines } from './prescribing.service.js';
 import { assertArrived, findVisit, openVisit } from './visit.service.js';
 
 /**
@@ -71,6 +72,12 @@ function sameContent(saved, notes, medicines) {
   );
 }
 
+/** The warnings about a prescription that is still being written: `{ medicines }`. */
+export async function checkVisitMedicines(user, appointmentId, body) {
+  const { patient } = await findVisit(user, appointmentId);
+  return checkMedicines(user.hospitalId, patient.id, readMedicines(body.medicines));
+}
+
 /**
  * Save the notes and the prescription; with `finish: true`, also end the visit.
  * `version` is the one the screen started from (0 for a new consultation): if the
@@ -89,6 +96,7 @@ export async function saveConsultation(user, appointmentId, body) {
   const editor = readText(body, 'editor', 'The editor', { maxLength: 64 });
   const finish = body.finish === true;
   if (finish && !notes.diagnosis) throw ApiError.badRequest('Write a diagnosis before finishing, even a provisional one');
+  const answered = finish ? answerWarnings(await checkMedicines(user.hospitalId, appointment.patient.id, medicines), body) : {};
 
   await prisma.$transaction(async (tx) => {
     const [{ status }] = await tx.$queryRaw`SELECT status FROM appointments WHERE id = ${appointmentId} FOR UPDATE`;
@@ -114,7 +122,7 @@ export async function saveConsultation(user, appointmentId, body) {
     await tx.prescribedMedicine.createMany({ data: medicines.map((medicine) => ({ ...medicine, consultationId: id })) });
 
     if (finish) {
-      await tx.consultation.update({ where: { id }, data: { finishedAt: new Date() } }); // last: it locks everything above
+      await tx.consultation.update({ where: { id }, data: { ...answered, finishedAt: new Date() } }); // last: it locks everything above
       await tx.appointment.updateMany({ where: { id: appointmentId, status: 'CHECKED_IN' }, data: { status: 'COMPLETED' } });
     }
   });

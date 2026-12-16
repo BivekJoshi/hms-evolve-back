@@ -84,6 +84,7 @@ export async function updateDoctor(hospitalId, doctorId, body) {
     specialty: readText(body, 'specialty', 'Specialty', { maxLength: 120 }),
     qualification: readText(body, 'qualification', 'Qualification', { maxLength: 200 }),
     registrationNo: readText(body, 'registrationNo', 'Council registration number', { maxLength: 60 }),
+    room: readText(body, 'room', 'Room', { maxLength: 40 }),
     slotMinutes: readWholeNumber(body.slotMinutes, 'Minutes per appointment', { min: 5, max: 240 }),
     consultationFee: readPrice(body.consultationFee ?? 0, 'Consultation fee'),
   };

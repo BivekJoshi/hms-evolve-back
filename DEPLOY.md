@@ -45,7 +45,7 @@ Copy `.env.example` to `.env` in `HMS-Backend`, fill it in, then run `sudo chmod
 | `SINGLE_HOSPITAL` | `true` on a hospital's own server, `false` on the shared one |
 | `CLIENT_URL` | The site's full address, starting with `https://` |
 | `DATABASE_URL` | `postgresql://hms:PASSWORD@localhost:5432/hms?schema=public` |
-| `JWT_SECRET` | A new one: `openssl rand -base64 48` |
+| `JWT_SECRET` | A new one: `openssl rand -base64 48`. Keep a copy somewhere safe, apart from the backups: with another one, everyone who uses two-step sign-in has to set it up again |
 | `UPLOAD_DIR` | `/var/lib/hms/uploads` |
 | `BACKUP_DIR` | `/mnt/backup/hms` |
 | `SMTP_…`, `MAIL_FROM` | Your email provider's settings. Without them, password reset links reach nobody. See the note below |

@@ -19,7 +19,7 @@ export const requireAuth = asyncHandler(async (req, res, next) => {
   }
 
   const sessionId = readSessionId(req);
-  const session = sessionId && (await findLiveSession(sessionId));
+  const session = sessionId && (await findLiveSession(sessionId, req.ip));
   if (!session) {
     throw ApiError.unauthorized('Your session has ended. Sign in again.', { code: 'SESSION_ENDED' });
   }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import prisma from '../src/lib/prisma.js';
 import { atMinute, localDay } from '../src/utils/localTime.js';
-import { newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
+import { newDoctor, newHospital, newPatient, newStaff, startApp, stopApp, writeOff } from './helpers.js';
 
 before(startApp);
 after(stopApp);
@@ -34,7 +34,7 @@ async function newBooks() {
 
 test('who sees reports, and which days can be asked for', async () => {
   const { admin, desk, accountant } = await newBooks();
-  for (const name of ['income', 'deposits', 'beds', 'medicines']) {
+  for (const name of ['income', 'deposits', 'beds', 'medicines', 'theatre', 'waiting']) {
     assert.equal((await desk.get(`/hospital/reports/${name}`)).status, 403);
     for (const who of [admin, accountant]) {
       const answer = await who.get(`/hospital/reports/${name}`);
@@ -73,6 +73,7 @@ test('income: by day in Nepal, with refunds on their own day, and every part add
     assert.equal(kinds - cents(discount) + cents(tax), cents(earned));
     assert.equal(report.days.reduce((sum, row) => sum + cents(row.earned), 0), cents(earned));
   }
+  assert.deepEqual(april.before, { from: march.from, to: march.to, totals: march.totals });
   // A deposit is money in the till, not income.
   const now = await admin.get('/hospital/reports/income');
   assert.deepEqual([now.totals.earned, now.takings.collected, now.takings.depositsIn], [0, { CASH: 5000 }, 5000]);
@@ -157,7 +158,7 @@ test('medicines: what left the shelf, what is on it, and what it is worth', asyn
   const { bill } = await sell(20);
   await pharmacist.post(`/hospital/pharmacy/bills/${bill.id}/return`, { reason: 'x', method: 'CASH', backToStock: true });
   const batch = await prisma.stockBatch.findFirst({ where: { medicineId: busy.id } });
-  await pharmacist.post(`/hospital/pharmacy/stock/${batch.id}/write-off`, { quantity: 5, reason: 'Broken' });
+  await writeOff(pharmacist, admin, batch.id, { quantity: 5 });
 
   const { rows, totals, total } = await admin.get('/hospital/reports/medicines');
   assert.equal(total, 2);

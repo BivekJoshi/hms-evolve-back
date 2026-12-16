@@ -9,6 +9,7 @@ import { paginate } from '../../utils/pagination.js';
 import { isId, readId, readMoment, readText } from '../../utils/readBody.js';
 import { findDoctor } from './doctor.service.js';
 import { getPatient } from './patient.service.js';
+import { settleBooking } from './patientBooking.service.js';
 import { freeSlots } from './slot.service.js';
 
 /**
@@ -19,16 +20,16 @@ import { freeSlots } from './slot.service.js';
  * visibleTo(), which keeps hospitals apart and shows a doctor only their own.
  */
 
-/** Where a visit's lab tests stand, without saying which tests: something to pay, in the lab, or all ready. */
-function labProgress(orders) {
+/** Where a visit's tests stand, in the lab or in radiology, without saying which: something to pay, being done, or all ready. */
+function testProgress(orders) {
   const has = (...statuses) => orders.some((order) => statuses.includes(order.status));
   if (has('UNPAID')) return 'TO_PAY';
-  if (has('WAITING', 'SAMPLED')) return 'IN_LAB';
+  if (has('WAITING', 'SAMPLED', 'TAKEN')) return 'IN_LAB';
   return has('DONE') ? 'READY' : null;
 }
 
 /** Everything the ticket shows, so no screen needs a second request for it. */
-export function toAppointment({ patient, doctor, paidBill, hospital, consultation, labOrders, ...appointment }) {
+export function toAppointment({ patient, doctor, paidBill, hospital, consultation, labOrders, imagingOrders, ...appointment }) {
   const consultationFee = Number(doctor.doctorProfile?.consultationFee ?? 0);
   // Patients pay before they are seen: until then there is no check-in.
   const paymentDue = appointment.status === 'BOOKED' && !paidBill && consultationFee > 0;
@@ -41,14 +42,16 @@ export function toAppointment({ patient, doctor, paidBill, hospital, consultatio
       ? calculateBill([{ kind: 'CONSULTATION', quantity: 1, unitPrice: consultationFee }], hospital.taxRules).total
       : 0,
     visitStarted: Boolean(consultation),
-    lab: labProgress(labOrders),
+    lab: testProgress(labOrders),
+    imaging: testProgress(imagingOrders),
     followUpOn: consultation?.finishedAt ? fromDateColumn(consultation.followUpOn) : null,
     patient: { ...patient, dateOfBirth: fromDateColumn(patient.dateOfBirth) },
-    doctor: { id: doctor.id, name: doctor.name, specialty: doctor.doctorProfile?.specialty ?? null },
+    doctor: { id: doctor.id, name: doctor.name, specialty: doctor.doctorProfile?.specialty ?? null, room: doctor.doctorProfile?.room ?? null },
   };
 }
 
-const visibleTo = (user) => ({ hospitalId: user.hospitalId, ...(user.role === 'DOCTOR' ? { doctorId: user.id } : {}) });
+/** The appointments this user may see or act on. */
+export const visibleTo = (user) => ({ hospitalId: user.hospitalId, ...(user.role === 'DOCTOR' ? { doctorId: user.id } : {}) });
 
 const STATUS_WORDS = {
   BOOKED: 'booked',
@@ -156,9 +159,11 @@ export async function readBooking(user, body) {
 export async function bookAppointment(user, body) {
   const { doctor, columns } = await readBooking(user, body);
   const slot = await readFreeSlot(doctor, body);
-  const appointment = await writeToTimetable(doctor.id, (tx) =>
-    tx.appointment.create({ data: { ...columns, ...slot }, select: appointmentSelect }),
-  );
+  const appointment = await writeToTimetable(doctor.id, async (tx) => {
+    const created = await tx.appointment.create({ data: { ...columns, ...slot }, select: appointmentSelect });
+    await settleBooking(tx, { id: created.id, ...columns });
+    return created;
+  });
   return toAppointment(appointment);
 }
 

@@ -8,8 +8,11 @@ import { fromDateColumn } from '../../utils/localTime.js';
 import { paginate } from '../../utils/pagination.js';
 import { isId, readId, readText } from '../../utils/readBody.js';
 import { getBill, issueBill, oncePerPayment, prepareBill, startBill } from './bill.service.js';
+import { controlProblems } from './labControl.service.js';
 import { partSelect } from './labTest.service.js';
+import { letterheadSelect, toLetterhead } from './letterhead.service.js';
 import { getPatient } from './patient.service.js';
+import { outsideLabs, sendOutSelect, toSendOut } from './sendOut.service.js';
 import { addCharges, assertAccountOpen, assertAdmitted, cancelCharges, currentStaySelect, lockStay, whereNow } from './stayAccount.service.js';
 
 /**
@@ -41,7 +44,7 @@ export const orderSelect = {
   patient: { select: { id: true, patientNo: true, name: true, gender: true, phone: true, dateOfBirth: true, admissions: currentStaySelect } },
   orderedBy: { select: { name: true, role: true } },
   paidBill: { select: { id: true, billNo: true, total: true } },
-  hospital: { select: { name: true, phone: true, kyb: { select: { street: true, city: true } }, taxRules: { where: { isActive: true }, select: { name: true, ratePercent: true, appliesTo: true } } } },
+  hospital: { select: { ...letterheadSelect, taxRules: { where: { isActive: true }, select: { name: true, ratePercent: true, appliesTo: true } } } },
   samples: {
     select: {
       id: true,
@@ -54,9 +57,11 @@ export const orderSelect = {
     },
     orderBy: { id: 'asc' },
   },
+  sendOuts: { select: sendOutSelect, orderBy: { id: 'desc' } },
   tests: {
     select: {
       id: true,
+      testId: true,
       name: true,
       sample: true,
       price: true,
@@ -65,10 +70,12 @@ export const orderSelect = {
         select: {
           version: true,
           reason: true,
+          controlReason: true,
           createdAt: true,
           enteredBy: { select: { name: true } },
+          critical: { select: { id: true, status: true, answeredAt: true, toldName: true, answer: true, answeredBy: { select: { name: true } } } },
           results: {
-            select: { position: true, name: true, unit: true, value: true, low: true, high: true, normalText: true, flag: true },
+            select: { position: true, name: true, unit: true, value: true, low: true, high: true, normalText: true, flag: true, isCritical: true },
             orderBy: { position: 'asc' },
           },
         },
@@ -81,14 +88,15 @@ export const orderSelect = {
 
 const linesOf = (tests) => tests.map((test) => ({ kind: 'LAB', description: test.name, quantity: 1, unitPrice: Number(test.price) }));
 
-const toReport = ({ enteredBy, results, ...report }) => ({
+const toReport = ({ enteredBy, results, critical, ...report }) => ({
   ...report,
   enteredBy: enteredBy.name,
+  critical: critical && { ...critical, answeredBy: critical.answeredBy?.name ?? null },
   results: results.map((result) => ({ ...result, low: result.low && Number(result.low), high: result.high && Number(result.high) })),
 });
 
 /** An order as far as `view` allows; see the top of this file. */
-export function toOrder({ hospital, orderedBy, paidBill, tests, samples, note, patient: { admissions, ...patient }, orderedById, ...order }, view) {
+export function toOrder({ hospital, orderedBy, paidBill, tests, samples, sendOuts, note, patient: { admissions, ...patient }, orderedById, ...order }, view) {
   const person = { ...patient, dateOfBirth: fromDateColumn(patient.dateOfBirth) };
   const base = {
     ...order,
@@ -106,17 +114,16 @@ export function toOrder({ hospital, orderedBy, paidBill, tests, samples, note, p
     ...base,
     note,
     // For the printed report.
-    hospital: {
-      name: hospital.name,
-      phone: hospital.phone,
-      address: [hospital.kyb?.street, hospital.kyb?.city].filter(Boolean).join(', ') || null,
-    },
+    hospital: toLetterhead(hospital),
     samples: samples.map(({ takenBy, ...sample }) => ({ ...sample, takenBy: takenBy.name })),
-    tests: tests.map(({ test, reports, price, ...item }) => {
+    sendOuts: sendOuts.map(toSendOut),
+    tests: tests.map(({ test, reports, price, testId: _testId, ...item }) => {
       const [report, ...replaced] = reports.map(toReport);
       return {
         ...item,
         price: Number(price),
+        // Who measured it, if that wasn't this lab.
+        outsideLab: outsideLabs(sendOuts).get(item.id) ?? null,
         // For entering results: what to fill in, and what is normal for this patient.
         parts: test.parts.map((part) => ({
           position: part.position,
@@ -124,6 +131,9 @@ export function toOrder({ hospital, orderedBy, paidBill, tests, samples, note, p
           unit: part.unit,
           isText: part.isText,
           normalText: part.normalText,
+          criticalLow: part.criticalLow && Number(part.criticalLow),
+          criticalHigh: part.criticalHigh && Number(part.criticalHigh),
+          criticalText: part.criticalText,
           ...rangeFor(part, person),
         })),
         report: report ?? null,
@@ -141,7 +151,12 @@ function viewOf(user, order) {
 export async function getLabOrder(user, id) {
   const order = await prisma.labOrder.findFirst({ where: { id, hospitalId: user.hospitalId }, select: orderSelect });
   if (!order) throw ApiError.notFound('Lab order not found');
-  return toOrder(order, viewOf(user, order));
+  const view = viewOf(user, order);
+  const shown = toOrder(order, view);
+  if (view !== 'lab' || !['WAITING', 'SAMPLED', 'DONE'].includes(order.status)) return shown;
+  // What to put right before measuring (labControl.service.js).
+  const problems = await controlProblems(prisma, user.hospitalId, order.tests.map((test) => test.testId));
+  return { ...shown, tests: shown.tests.map((test, i) => ({ ...test, controlProblem: test.outsideLab ? null : (problems.get(order.tests[i].testId) ?? null) })) };
 }
 
 /**

@@ -11,6 +11,8 @@ const WHOLE = {
   diastolic: ['Lower blood pressure', { min: 20, max: 200 }],
   pulse: ['Pulse', { min: 20, max: 300 }],
   oxygen: ['Oxygen', { min: 30, max: 100 }],
+  respiration: ['Breaths a minute', { min: 4, max: 80 }],
+  pain: ['Pain', { min: 0, max: 10 }],
 };
 const DECIMAL = {
   temperature: ['Temperature (°F)', { min: 80, max: 115 }],
@@ -72,7 +74,7 @@ export async function noteAllergy(user, patientId, body) {
     if (known.some((allergy) => allergy.substance.toLowerCase() === substance.toLowerCase())) {
       throw ApiError.conflict(`${substance} is already on record`);
     }
-    await prisma.allergy.create({ data: { hospitalId: user.hospitalId, patientId, substance, reaction, addedById: user.id } });
+    await prisma.allergy.create({ data: { hospitalId: user.hospitalId, patientId, substance, reaction, isSevere: body.isSevere === true, addedById: user.id } });
   }
   await prisma.patient.update({ where: { id: patientId }, data: { allergiesCheckedAt: new Date() } });
 }

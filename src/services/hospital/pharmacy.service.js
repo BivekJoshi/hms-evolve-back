@@ -1,14 +1,17 @@
 import { Prisma } from '@prisma/client';
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
+import { toPaisa, toRupees } from '../../utils/billMath.js';
 import { isDay, localDay, onDay } from '../../utils/localTime.js';
 import { paginate } from '../../utils/pagination.js';
 import { isId, readId, readText, readWholeNumber } from '../../utils/readBody.js';
 import { alreadyRefunded, getBill, issueBill, oncePerPayment, prepareBill, prepareRefund, startBill, startRefund, writeRefund } from './bill.service.js';
+import { givesControlled, needWitness } from './controlled.service.js';
 import { depositColumns, toDeposit } from './deposit.service.js';
 import { fullName, medicineSelect, withAvailable } from './medicine.service.js';
 import { getPatient } from './patient.service.js';
 import { insuranceDiscounts } from './patientInsurance.service.js';
+import { checkMedicines, refuseSevere } from './prescribing.service.js';
 import { addCharges, assertAccountOpen, assertAdmitted, cancelCharges, currentStaySelect, lockStay, whereNow } from './stayAccount.service.js';
 import { putBack, takeFromStock } from './stock.service.js';
 import { listTaxRules } from './taxRule.service.js';
@@ -35,7 +38,8 @@ const QUEUE_LIMIT = 1000;
 
 /**
  * Where prescriptions stand. A medicine is done when as many were given as the
- * doctor wrote, or, if the doctor didn't say, as the pharmacist said it needs.
+ * doctor wrote, or, if the doctor didn't say, as the pharmacist said it needs. So
+ * is all of it once a patient gave back what was left over.
  * `filter` picks them by the consultation `c` and its patient `t`.
  */
 const prescriptionStatuses = (hospitalId, filter, order) => prisma.$queryRaw`
@@ -53,7 +57,7 @@ const prescriptionStatuses = (hospitalId, filter, order) => prisma.$queryRaw`
     WHERE c.hospital_id = ${hospitalId} AND c.finished_at IS NOT NULL AND ${filter}
     GROUP BY c.id, p.id
   )
-  SELECT id, CASE WHEN BOOL_AND(given >= needed) THEN 'DONE' WHEN BOOL_OR(given > 0) THEN 'PART' ELSE 'WAITING' END AS status
+  SELECT id, CASE WHEN BOOL_AND(given >= needed) OR EXISTS (SELECT 1 FROM dispenses k WHERE k.consultation_id = medicine.id AND k.rest_of_id IS NOT NULL) THEN 'DONE' WHEN BOOL_OR(given > 0) THEN 'PART' ELSE 'WAITING' END AS status
   FROM medicine GROUP BY id, finished_at ORDER BY finished_at ${order}, id LIMIT ${QUEUE_LIMIT}`;
 
 /**
@@ -128,7 +132,7 @@ async function readLines(db, consultationId) {
 async function findPrescription(user, consultationId) {
   const consultation = await prisma.consultation.findFirst({
     where: { id: consultationId, hospitalId: user.hospitalId, finishedAt: { not: null }, medicines: { some: {} } },
-    select: { id: true, kind: true, finishedAt: true, patientId: true, doctor: { select: { name: true } } },
+    select: { id: true, kind: true, finishedAt: true, warnings: true, warningReason: true, patientId: true, doctorId: true, doctor: { select: { name: true } } },
   });
   if (!consultation) throw ApiError.notFound('Prescription not found');
   return consultation;
@@ -136,15 +140,16 @@ async function findPrescription(user, consultationId) {
 
 /** Everything needed to fill it, stock, prices and taxes included, in one answer. */
 export async function openPrescription(user, consultationId) {
-  const { patientId, doctor, ...prescription } = await findPrescription(user, consultationId);
-  const [lines, patient, weighed, allergies, more, taxRules, insurances] = await Promise.all([
+  const { patientId, doctorId: _doctorId, doctor, ...prescription } = await findPrescription(user, consultationId);
+  const [lines, patient, weighed, allergies, more, taxRules, insurances, allowsControlled] = await Promise.all([
     readLines(prisma, consultationId),
     getPatient(user.hospitalId, patientId),
     prisma.vitalSigns.findFirst({ where: { patientId, weight: { not: null } }, select: { weight: true, createdAt: true }, orderBy: { id: 'desc' } }),
-    prisma.allergy.findMany({ where: { patientId, removedAt: null }, select: { id: true, substance: true, reaction: true }, orderBy: { id: 'asc' } }),
+    prisma.allergy.findMany({ where: { patientId, removedAt: null }, select: { id: true, substance: true, reaction: true, isSevere: true }, orderBy: { id: 'asc' } }),
     prisma.patient.findUnique({ where: { id: patientId }, select: { allergiesCheckedAt: true, ...depositColumns, admissions: currentStaySelect } }),
     listTaxRules(user.hospitalId, { activeOnly: true }),
     insuranceDiscounts(user.hospitalId, patientId),
+    givesControlled(user.hospitalId),
   ]);
   const stocked = new Map((await withAvailable(lines.map((line) => line.medicine).filter(Boolean))).map((medicine) => [medicine.id, medicine]));
 
@@ -160,6 +165,7 @@ export async function openPrescription(user, consultationId) {
     stay: whereNow(more.admissions),
     lines: lines.map((line) => ({ ...line, medicine: line.medicine && stocked.get(line.medicine.id) })),
     taxRules,
+    givesControlled: allowsControlled,
   };
 }
 
@@ -169,6 +175,7 @@ export async function openPrescription(user, consultationId) {
 
 /** `[{ medicineId, quantity, prescribedId?, needed? }]` with the medicine itself. */
 async function readWanted(hospitalId, raw) {
+  const allowsControlled = await givesControlled(hospitalId);
   if (!Array.isArray(raw) || !raw.length) throw ApiError.badRequest('Choose at least one medicine to give out');
   if (raw.length > MAX_LINES) throw ApiError.badRequest(`Give out at most ${MAX_LINES} medicines at once`);
 
@@ -185,10 +192,10 @@ async function readWanted(hospitalId, raw) {
     const prescribedId = item.prescribedId ? readId(item.prescribedId, 'Open the prescription again') : null;
 
     if (!medicine.isActive) throw ApiError.conflict(`${name} was turned off in the medicine list.`, { code: 'NOT_SOLD' });
-    if (medicine.saleRule === 'CONTROLLED') {
+    if (medicine.saleRule === 'CONTROLLED' && !allowsControlled) {
       throw ApiError.conflict(`${name} is a controlled medicine. It can't be given out here; use the legal register.`, { code: 'CONTROLLED' });
     }
-    if (medicine.saleRule === 'PRESCRIPTION' && !prescribedId) {
+    if (medicine.saleRule !== 'ANYONE' && !prescribedId) {
       throw ApiError.conflict(`${name} needs a prescription from a doctor here.`, { code: 'NEEDS_PRESCRIPTION' });
     }
     return { medicine, quantity, prescribedId, needed: prescribedId && item.needed ? count(item.needed) : null };
@@ -202,6 +209,9 @@ async function checkAgainstPrescription(tx, consultationId, wanted) {
   for (const item of wanted.filter((entry) => entry.prescribedId)) {
     const line = lines.get(item.prescribedId);
     if (!line) throw ApiError.badRequest('This medicine is not on the prescription. Open it again.');
+    if (item.medicine.saleRule === 'CONTROLLED' && line.medicine && line.medicine.id !== item.medicine.id) {
+      throw ApiError.conflict(`The doctor prescribed ${line.name}. A controlled medicine can't take its place.`, { code: 'NOT_AS_PRESCRIBED' });
+    }
     const total = (giving.get(line.id) ?? 0) + item.quantity;
     giving.set(line.id, total);
     // Without a number from the doctor, the first fill says how many it takes.
@@ -217,21 +227,29 @@ async function checkAgainstPrescription(tx, consultationId, wanted) {
   }
 }
 
-/** Medicines whose name shares a word with a recorded allergy. It can't know that amoxicillin is a penicillin. */
-function matchAllergies(wanted, allergies) {
-  const plain = (text) => text.toLowerCase();
-  return wanted.flatMap(({ medicine }) =>
-    allergies
-      .filter(({ substance }) => plain(medicine.name).includes(plain(substance)) || plain(substance).includes(plain(medicine.name)))
-      .map(({ substance }) => `${fullName(medicine)} (allergic to ${substance})`),
-  );
+/**
+ * Warnings about what is given out now: allergies for all of it, and for what no
+ * doctor prescribed also how it goes with the rest. An allergy that was
+ * life-threatening ends it here.
+ */
+async function warnAbout(hospitalId, patientId, wanted) {
+  const toLine = ({ medicine }) => ({ medicineId: medicine.id, name: fullName(medicine) });
+  const prescribed = wanted.filter((item) => item.prescribedId).map(toLine);
+  const [forPrescribed, forOthers] = await Promise.all([
+    checkMedicines(hospitalId, patientId, prescribed),
+    checkMedicines(hospitalId, patientId, wanted.filter((item) => !item.prescribedId).map(toLine), { beside: prescribed }),
+  ]);
+  const warnings = [...forPrescribed.filter((warning) => warning.kind === 'ALLERGY'), ...forOthers];
+  refuseSevere(warnings, 'It can not be given out. Ask the doctor for another medicine.');
+  return warnings.filter((warning) => warning.level === 'REASON').map((warning) => warning.text);
 }
 
 /**
  * Give out medicines and take the money, or with `onStay: true` put them on the
  * account of the patient's hospital stay. `consultationId` for a prescription;
  * without one, optionally a `patientId` or a `customerName`. The pharmacist has
- * to have asked about allergies, and to say why if one matches all the same.
+ * to have asked about allergies, and to say why if there is a warning all the same.
+ * A controlled medicine also needs `receiverName` and a witness (controlled.service.js).
  *
  * Answers `{ bill }`, or `{ stay }` with where the patient is.
  */
@@ -255,11 +273,21 @@ async function prepareDispense(user, body) {
   if (body.allergiesAsked !== true) throw ApiError.badRequest('Ask about allergies first');
 
   const allergyReason = readText(body, 'allergyReason', 'The reason', { maxLength: 255 });
-  const allergies = patientId ? await prisma.allergy.findMany({ where: { patientId, removedAt: null }, select: { substance: true } }) : [];
-  const matches = matchAllergies(wanted, allergies);
-  if (matches.length && !allergyReason) {
-    throw ApiError.conflict(`This patient may be allergic: ${matches.join(', ')}. Ask the doctor, or write why it is safe.`, { code: 'ALLERGY_MATCH' });
+  const warnings = await warnAbout(user.hospitalId, patientId, wanted);
+  if (warnings.length && !allergyReason) {
+    throw ApiError.conflict(`${warnings.join('. ')}. Ask the doctor, or write why it is safe.`, { code: 'ALLERGY_MATCH' });
   }
+
+  const controlled = wanted.filter(({ medicine }) => medicine.saleRule === 'CONTROLLED').map(({ medicine }) => medicine.id);
+  const register = controlled.length
+    ? {
+        patientId,
+        prescribedById: consultation.doctorId,
+        receiverName: readText(body, 'receiverName', 'Who takes the medicine', { maxLength: 120, required: true }),
+        receiverIdNo: readText(body, 'receiverIdNo', 'The number of their identity card', { maxLength: 60 }),
+        witnessId: await needWitness(user, controlled, body),
+      }
+    : {};
 
   // One line per medicine on the bill, whichever batches it comes from.
   const perMedicine = new Map();
@@ -272,6 +300,7 @@ async function prepareDispense(user, body) {
     customerName,
     charges: [...perMedicine.values()].map(({ medicine, quantity }) => ({
       kind: 'MEDICINE',
+      medicineId: medicine.id,
       description: fullName(medicine),
       quantity,
       unitPrice: Number(medicine.price),
@@ -281,7 +310,7 @@ async function prepareDispense(user, body) {
       hospitalId: user.hospitalId,
       patientId,
       consultationId: consultation?.id ?? null,
-      allergyReason: matches.length ? allergyReason : null,
+      allergyReason: warnings.length ? allergyReason : null,
       createdById: user.id,
     },
     take: async (tx) => {
@@ -290,7 +319,7 @@ async function prepareDispense(user, body) {
         await tx.$queryRaw`SELECT id FROM consultations WHERE id = ${consultation.id} FOR UPDATE`;
         await checkAgainstPrescription(tx, consultation.id, wanted);
       }
-      return takeFromStock(tx, user, wanted);
+      return takeFromStock(tx, user, wanted, register);
     },
   };
 }
@@ -302,7 +331,7 @@ async function sell(user, body) {
     customerName,
     payment: body.payment ?? {},
     permission: 'pharmacy:dispense',
-    otherLines: charges,
+    otherLines: charges.map(({ medicineId: _medicineId, ...line }) => line),
   });
   const billId = await prisma.$transaction(async (tx) => {
     await startBill(tx, bill);
@@ -355,17 +384,18 @@ export async function returnMedicines(user, billId, body) {
   const reason = readReturn(body);
   const given = await prisma.dispense.findFirst({
     where: { billId, hospitalId: user.hospitalId },
-    select: { consultationId: true, bill: { select: { id: true, total: true, fromDeposit: true, patientId: true, refund: { select: { id: true } } } }, lines: { select: { medicineId: true, batchId: true, quantity: true } } },
+    select: { consultationId: true, bill: { select: { id: true, total: true, fromDeposit: true, patientId: true, refund: { select: { id: true } } } }, lines: { select: { medicineId: true, batchId: true, quantity: true, cost: true } } },
   });
   if (!given) throw ApiError.notFound('No medicines were given out on this bill');
   if (given.bill.refund) throw alreadyRefunded();
   const refund = prepareRefund(user, given.bill, body, reason);
+  const register = body.backToStock ? { patientId: given.bill.patientId, witnessId: await needWitness(user, given.lines.map((line) => line.medicineId), body) } : {};
 
   try {
     await prisma.$transaction(async (tx) => {
       await startRefund(tx, refund);
       if (given.consultationId) await tx.$queryRaw`SELECT id FROM consultations WHERE id = ${given.consultationId} FOR UPDATE`;
-      if (body.backToStock) await putBack(tx, user, given.lines, reason);
+      if (body.backToStock) await putBack(tx, user, given.lines, reason, register);
       await writeRefund(tx, refund);
     });
   } catch (error) {
@@ -375,23 +405,71 @@ export async function returnMedicines(user, billId, body) {
   return getBill(user, billId);
 }
 
-/** Medicines on a hospital stay's account come back: they leave the account, and nothing is refunded because nothing was paid. */
+/** How many of each medicine come back: `{ charge, quantity }`, from `[{ chargeId, quantity }]`, or all of them if it isn't sent. */
+function readComingBack(charges, raw) {
+  if (raw === undefined || raw === null) return charges.map((charge) => ({ charge, quantity: charge.quantity }));
+  if (!Array.isArray(raw)) throw ApiError.badRequest('Send what comes back as a list');
+  const counts = new Map(raw.map((item) => [item?.chargeId, item?.quantity]));
+  const back = charges.map((charge) => ({ charge, quantity: readWholeNumber(counts.get(charge.id) ?? 0, `How many ${charge.description} come back`, { min: 0, max: charge.quantity }) }));
+  if (!back.some(({ quantity }) => quantity)) throw ApiError.badRequest('Enter how many come back');
+  return back;
+}
+
+/** Part the lines of one dispense: those that come back, the batch that expires last first, and those that stay. */
+function partLines(lines, back) {
+  const left = new Map(back.map(({ charge, quantity }) => [charge.medicineId, quantity]));
+  const parts = { back: [], kept: [] };
+  for (const { cost, quantity, ...line } of [...lines].reverse()) {
+    const coming = Math.min(left.get(line.medicineId) ?? 0, quantity);
+    left.set(line.medicineId, (left.get(line.medicineId) ?? 0) - coming);
+    const value = coming === quantity ? Number(cost) : toRupees(Math.round((toPaisa(cost) * coming) / quantity));
+    if (coming) parts.back.push({ ...line, quantity: coming, cost: value });
+    if (coming < quantity) parts.kept.unshift({ ...line, quantity: quantity - coming, cost: toRupees(toPaisa(cost) - toPaisa(value)) });
+  }
+  return parts;
+}
+
+/**
+ * Medicines on a hospital stay's account come back, all or with `returned` some of
+ * them: `{ returned: [{ chargeId, quantity }], backToStock, reason }`. Nothing is
+ * refunded because nothing was paid. What the patient keeps goes back on the
+ * account as a dispense of its own.
+ */
 export async function returnFromStay(user, dispenseId, body) {
   const reason = readReturn(body);
   const given = await prisma.dispense.findFirst({
     where: { id: dispenseId, hospitalId: user.hospitalId, admissionId: { not: null } },
-    select: { admissionId: true, consultationId: true, lines: { select: { medicineId: true, batchId: true, quantity: true } } },
+    select: {
+      admissionId: true,
+      consultationId: true,
+      patientId: true,
+      lines: { select: { medicineId: true, batchId: true, quantity: true, cost: true, prescribedId: true, needed: true }, orderBy: { id: 'asc' } },
+      charges: { where: { cancelledAt: null }, select: { id: true, kind: true, medicineId: true, description: true, quantity: true, unitPrice: true, taxIncluded: true }, orderBy: { id: 'asc' } },
+    },
   });
   if (!given) throw ApiError.notFound('These medicines are not on a hospital stay');
+  if (!given.charges.length) throw alreadyReturned();
+  const back = readComingBack(given.charges, body.returned);
+  const isAll = back.every(({ charge, quantity }) => quantity === charge.quantity);
+  if (!isAll && given.charges.some((charge) => !charge.medicineId)) throw ApiError.conflict('This was given out before the app kept count of single medicines. Take all of it back, and give out again what stays.', { code: 'ONLY_ALL' });
+  const parts = isAll ? { back: given.lines, kept: [] } : partLines(given.lines, back);
+  const register = body.backToStock ? { patientId: given.patientId, witnessId: await needWitness(user, parts.back.map((line) => line.medicineId), body) } : {};
 
   await prisma.$transaction(async (tx) => {
     assertAccountOpen(await lockStay(tx, user, given.admissionId));
     if (given.consultationId) await tx.$queryRaw`SELECT id FROM consultations WHERE id = ${given.consultationId} FOR UPDATE`;
-    if (!(await cancelCharges(tx, user, { dispenseId }, reason))) throw ApiError.conflict('These medicines were already taken back.', { code: 'ALREADY_RETURNED' });
-    if (body.backToStock) await putBack(tx, user, given.lines, reason);
+    if (!(await cancelCharges(tx, user, { dispenseId }, reason))) throw alreadyReturned();
+    if (body.backToStock) await putBack(tx, user, parts.back, reason, register);
+    if (!parts.kept.length) return;
+    const { admissionId, consultationId, patientId } = given;
+    const rest = await tx.dispense.create({ data: { hospitalId: user.hospitalId, admissionId, consultationId, patientId, restOfId: dispenseId, createdById: user.id, lines: { create: parts.kept } }, select: { id: true } });
+    const charges = back.filter(({ charge, quantity }) => quantity < charge.quantity).map(({ charge: { id: _id, ...charge }, quantity }) => ({ ...charge, quantity: charge.quantity - quantity }));
+    await addCharges(tx, user, admissionId, charges, { dispenseId: rest.id });
   });
   return given.admissionId;
 }
+
+const alreadyReturned = () => ApiError.conflict('These medicines were already taken back.', { code: 'ALREADY_RETURNED' });
 
 function readReturn(body) {
   if (typeof body.backToStock !== 'boolean') throw ApiError.badRequest('Say whether the medicines can go back on the shelf');

@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test';
 import prisma from '../src/lib/prisma.js';
 import { calculateBill } from '../src/utils/billMath.js';
 import { localDay, toDateColumn } from '../src/utils/localTime.js';
-import { newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
+import { newDoctor, newHospital, newPatient, newStaff, startApp, stopApp, writeOff } from './helpers.js';
 
 before(startApp);
 after(stopApp);
@@ -92,7 +92,7 @@ test('medicines: one entry per name, strength and form; words in any order find 
 });
 
 test('stock: a delivery sent twice counts once, and every change leaves a record', async () => {
-  const { pharmacist, add, receive, available } = await newPharmacy();
+  const { admin, pharmacist, add, receive, available } = await newPharmacy();
   const medicine = await add();
   const delivery = { batchNo: 'B-1', expiresOn: day(300), requestKey: key() };
   const twice = await Promise.all([receive(medicine.id, 100, delivery), receive(medicine.id, 100, delivery)]);
@@ -102,12 +102,14 @@ test('stock: a delivery sent twice counts once, and every change leaves a record
   const more = await receive(medicine.id, 20, { ...delivery, requestKey: key(), unitCost: 4 });
   assert.deepEqual([more.medicine.available, more.medicine.batches.length], [120, 1]);
 
-  const batch = `/hospital/pharmacy/stock/${more.medicine.batches[0].id}`;
+  const batchId = more.medicine.batches[0].id;
+  const batch = `/hospital/pharmacy/stock/${batchId}`;
   assert.equal((await pharmacist.post(`${batch}/correct`, { counted: 118, expected: 100, reason: 'Counted' })).code, 'STOCK_CHANGED');
   assert.equal((await pharmacist.post(`${batch}/correct`, { counted: 118, expected: 120 })).status, 400);
   assert.equal((await pharmacist.post(`${batch}/correct`, { counted: 118, expected: 120, reason: 'Counted' })).medicine.available, 118);
-  assert.equal((await pharmacist.post(`${batch}/write-off`, { quantity: 119, reason: 'Wet' })).code, 'OUT_OF_STOCK');
-  const last = (await pharmacist.post(`${batch}/write-off`, { quantity: 18, reason: 'Wet' })).medicine;
+  assert.equal((await writeOff(pharmacist, admin, batchId, { quantity: 119 })).code, 'OUT_OF_STOCK');
+  assert.equal((await writeOff(pharmacist, admin, batchId, { quantity: 18 })).status, 200);
+  const last = (await pharmacist.get(`/hospital/pharmacy/medicines/${medicine.id}`)).medicine;
   assert.equal(last.available, 100);
   assert.deepEqual(last.movements.map((row) => [row.change, row.quantity, row.balance]), [
     ['WRITTEN_OFF', -18, 100],
@@ -127,7 +129,7 @@ test('the database refuses stock that is below zero, unexplained, or rewritten',
   const medicine = await stock(10);
   const { batches } = (await pharmacist.get(`/hospital/pharmacy/medicines/${medicine.id}`)).medicine;
   const where = { id: batches[0].id };
-  await assert.rejects(prisma.stockBatch.update({ where, data: { quantity: -1 } }), /stock_never_below_zero/);
+  await assert.rejects(prisma.stockBatch.update({ where, data: { quantity: -1 } }), /stock_never_below_zero|stock_batches_held/);
   await assert.rejects(prisma.stockBatch.update({ where, data: { quantity: 500 } }), /records add up to/);
   await assert.rejects(prisma.stockMovement.updateMany({ where: { batchId: where.id }, data: { quantity: 1 } }), /cannot be changed/);
   await assert.rejects(prisma.stockMovement.deleteMany({ where: { batchId: where.id } }), /cannot be changed/);

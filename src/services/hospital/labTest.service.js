@@ -17,6 +17,9 @@ export const partSelect = {
   isText: true,
   normalText: true,
   ...Object.fromEntries(RANGES.flatMap((group) => [[`${group}Low`, true], [`${group}High`, true]])),
+  criticalLow: true,
+  criticalHigh: true,
+  criticalText: true,
 };
 
 const testSelect = {
@@ -62,7 +65,13 @@ function readPart(raw, index) {
   const name = readText(part, 'name', `The name of part ${index + 1}`, { maxLength: 120, required: true });
   const isText = part.isText === true;
   const data = { position: index + 1, name, unit: readText(part, 'unit', `The unit of ${name}`, { maxLength: 30 }) ?? '', isText };
-  if (isText) return { ...data, normalText: readText(part, 'normalText', `The usual answer of ${name}`, { maxLength: 120 }) };
+  if (isText) {
+    return {
+      ...data,
+      normalText: readText(part, 'normalText', `The usual answer of ${name}`, { maxLength: 120 }),
+      criticalText: readText(part, 'criticalText', `The critical answers of ${name}`, { maxLength: 120 }),
+    };
+  }
 
   for (const group of RANGES) {
     const low = readLimit(part[`${group}Low`], `The range of ${name} for ${LABELS[group]}`);
@@ -71,6 +80,9 @@ function readPart(raw, index) {
     data[`${group}Low`] = low;
     data[`${group}High`] = high;
   }
+  data.criticalLow = readLimit(part.criticalLow, `The critical limit of ${name}`);
+  data.criticalHigh = readLimit(part.criticalHigh, `The critical limit of ${name}`);
+  if (data.criticalLow !== null && data.criticalHigh !== null && data.criticalLow >= data.criticalHigh) throw ApiError.badRequest(`The critical limits of ${name} are the wrong way round`);
   return data;
 }
 

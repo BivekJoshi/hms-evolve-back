@@ -18,6 +18,9 @@ export const medicineSelect = {
   pricePrinted: true,
   saleRule: true,
   lowStockAt: true,
+  contains: true,
+  isHighAlert: true,
+  isTimeCritical: true,
   isActive: true,
 };
 
@@ -29,14 +32,14 @@ export const fullName = ({ name, strength }) => [name, strength].filter(Boolean)
 /** Batches that may still be given out: their last day is today or later. */
 export const notExpired = () => ({ expiresOn: { gte: toDateColumn(localDay()) } });
 
-/** Medicines with how many can be given out now, expired ones not counted. */
+/** Medicines with how many can be given out now: not what has expired or is put aside. */
 export async function withAvailable(medicines) {
   const sums = await prisma.stockBatch.groupBy({
     by: ['medicineId'],
     where: { medicineId: { in: medicines.map((medicine) => medicine.id) }, ...notExpired() },
-    _sum: { quantity: true },
+    _sum: { quantity: true, held: true },
   });
-  const available = new Map(sums.map((row) => [row.medicineId, row._sum.quantity]));
+  const available = new Map(sums.map((row) => [row.medicineId, row._sum.quantity - row._sum.held]));
   return medicines.map((medicine) => toMedicine(medicine, available.get(medicine.id)));
 }
 
@@ -81,7 +84,7 @@ export async function getMedicine(hospitalId, id) {
   const [batches, movements] = await Promise.all([
     prisma.stockBatch.findMany({
       where: { medicineId: id, quantity: { gt: 0 } },
-      select: { id: true, batchNo: true, expiresOn: true, quantity: true, unitCost: true },
+      select: { id: true, batchNo: true, expiresOn: true, quantity: true, held: true, unitCost: true },
       orderBy: [{ expiresOn: 'asc' }, { id: 'asc' }],
     }),
     prisma.stockMovement.findMany({
@@ -95,6 +98,7 @@ export async function getMedicine(hospitalId, id) {
         createdAt: true,
         batch: { select: { batchNo: true } },
         createdBy: { select: { name: true } },
+        writeOff: { select: { kind: true } },
       },
       orderBy: { id: 'desc' },
       take: HISTORY_LENGTH,
@@ -106,7 +110,7 @@ export async function getMedicine(hospitalId, id) {
       const expiresOn = fromDateColumn(batch.expiresOn);
       return { ...batch, expiresOn, isExpired: expiresOn < today, unitCost: batch.unitCost && Number(batch.unitCost) };
     }),
-    movements: movements.map(({ batch, createdBy, ...movement }) => ({ ...movement, batchNo: batch.batchNo, createdBy: createdBy.name })),
+    movements: movements.map(({ batch, createdBy, writeOff, ...movement }) => ({ ...movement, kind: writeOff?.kind ?? null, batchNo: batch.batchNo, createdBy: createdBy.name })),
   };
 }
 
@@ -118,6 +122,9 @@ const FIELDS = {
   pricePrinted: (body) => readFlag(body.pricePrinted, 'pricePrinted'),
   saleRule: (body) => readChoice(body.saleRule, Object.values(SaleRule), 'Choose who may buy it'),
   lowStockAt: (body) => readWholeNumber(body.lowStockAt, 'Low stock level', { min: 0, max: 1_000_000 }),
+  contains: (body) => readText(body, 'contains', 'What it contains', { maxLength: 255 }),
+  isHighAlert: (body) => readFlag(body.isHighAlert, 'isHighAlert'),
+  isTimeCritical: (body) => readFlag(body.isTimeCritical, 'isTimeCritical'),
   isActive: (body) => readFlag(body.isActive, 'isActive'),
 };
 
@@ -136,7 +143,7 @@ async function assertNew(hospitalId, { name, strength, form }, exceptId) {
 }
 
 export async function createMedicine(hospitalId, body) {
-  const values = { pricePrinted: false, saleRule: 'PRESCRIPTION', lowStockAt: 0, isActive: true, ...body };
+  const values = { pricePrinted: false, saleRule: 'PRESCRIPTION', lowStockAt: 0, isHighAlert: false, isTimeCritical: false, isActive: true, ...body };
   const data = Object.fromEntries(Object.entries(FIELDS).map(([field, read]) => [field, read(values)]));
   await assertNew(hospitalId, data);
   return toMedicine(await prisma.medicine.create({ data: { ...data, hospitalId }, select: medicineSelect }));

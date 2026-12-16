@@ -4,7 +4,10 @@ import { consultationSelect, vitalsSelect } from '../../lib/selects.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { fromDateColumn } from '../../utils/localTime.js';
 import { findAppointment } from './appointment.service.js';
+import { readForDoctor as readImaging } from './imagingOrder.service.js';
+import { readLetterhead } from './letterhead.service.js';
 import { orderSelect, toOrder } from './labOrder.service.js';
+import { readAlerts } from './patientAlerts.service.js';
 import { whereNow } from './stayAccount.service.js';
 
 /**
@@ -49,7 +52,7 @@ export function assertArrived(appointment) {
 
 export async function readAllergies(patientId) {
   const [allergies, patient] = await Promise.all([
-    prisma.allergy.findMany({ where: { patientId, removedAt: null }, select: { id: true, substance: true, reaction: true }, orderBy: { id: 'asc' } }),
+    prisma.allergy.findMany({ where: { patientId, removedAt: null }, select: { id: true, substance: true, reaction: true, isSevere: true }, orderBy: { id: 'asc' } }),
     prisma.patient.findUnique({ where: { id: patientId }, select: { allergiesCheckedAt: true } }),
   ]);
   // Not asked yet is not the same as none.
@@ -74,9 +77,9 @@ export async function readHistory(hospitalId, patientId, { appointmentId = null,
   return { history: history.map(toConsultation), historyTotal };
 }
 
-/** The doctor's part: their notes on this visit, what happened on earlier ones, and the patient's lab tests. */
+/** The doctor's part: their notes on this visit, what happened on earlier ones, and the patient's lab tests and scans. */
 async function readNotes(hospitalId, { id, patient }) {
-  const [consultation, history, labOrders] = await Promise.all([
+  const [consultation, history, labOrders, imagingOrders] = await Promise.all([
     prisma.consultation.findUnique({ where: { appointmentId: id }, select: consultationSelect }),
     readHistory(hospitalId, patient.id, { appointmentId: id }),
     // This visit's orders wherever they stand, and finished ones from any other time.
@@ -86,8 +89,9 @@ async function readNotes(hospitalId, { id, patient }) {
       orderBy: { id: 'desc' },
       take: LAB_LENGTH,
     }),
+    readImaging(hospitalId, patient.id, { appointmentId: id }),
   ]);
-  return { consultation: consultation && toConsultation(consultation), ...history, labOrders: labOrders.map((order) => toOrder(order, 'lab')) };
+  return { consultation: consultation && toConsultation(consultation), ...history, labOrders: labOrders.map((order) => toOrder(order, 'lab')), imagingOrders };
 }
 
 export async function openVisit(user, appointmentId) {
@@ -95,30 +99,25 @@ export async function openVisit(user, appointmentId) {
   const appointment = await findVisit(user, appointmentId);
   const writesNotes = permissionsOf(user.role).includes('consultation:write');
 
-  const [vitals, allergies, admission, doctor, hospital, notes] = await Promise.all([
+  const [vitals, allergies, alerts, admission, doctor, hospital, notes] = await Promise.all([
     prisma.vitalSigns.findMany({ where: { hospitalId, appointmentId }, select: vitalsSelect, orderBy: { id: 'desc' } }),
     readAllergies(appointment.patient.id),
+    readAlerts(user, appointment.patient.id),
     prisma.admission.findFirst({
       where: { patientId: appointment.patient.id, status: { in: ['REQUESTED', 'ADMITTED'] } },
       select: { id: true, status: true, admissionNo: true, stays: { where: { endedAt: null }, select: { wardName: true, bedName: true } } },
     }),
     prisma.doctorProfile.findUnique({ where: { userId: appointment.doctor.id }, select: { qualification: true, registrationNo: true } }),
-    prisma.hospital.findUnique({
-      where: { id: hospitalId },
-      select: { name: true, phone: true, kyb: { select: { street: true, city: true } } },
-    }),
+    readLetterhead(hospitalId),
     writesNotes ? readNotes(hospitalId, appointment) : null,
   ]);
 
   return {
     appointment: { ...appointment, doctor: { ...appointment.doctor, ...doctor } },
-    hospital: {
-      name: hospital.name,
-      phone: hospital.phone,
-      address: [hospital.kyb?.street, hospital.kyb?.city].filter(Boolean).join(', ') || null,
-    },
+    hospital,
     vitals: vitals.map(toVitals),
     ...allergies,
+    alerts,
     // The patient's stay, or that a bed has been asked for.
     admission: admission && whereNow([admission]),
     ...notes,

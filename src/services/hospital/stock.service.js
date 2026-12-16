@@ -1,7 +1,9 @@
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
+import { toPaisa, toRupees } from '../../utils/billMath.js';
 import { fromDateColumn, localDay, toDateColumn } from '../../utils/localTime.js';
 import { readDay, readPrice, readText, readWholeNumber } from '../../utils/readBody.js';
+import { lockIfControlled, needWitness, writeInRegister } from './controlled.service.js';
 import { findMedicine, fullName, getMedicine, medicineSelect, withAvailable } from './medicine.service.js';
 
 /**
@@ -14,16 +16,72 @@ const EXPIRING_DAYS = 90;
 const ALERT_LENGTH = 100;
 const MAX_QUANTITY = 1_000_000;
 
-/** Change a batch the transaction has locked. */
-async function move(tx, user, batch, { change, quantity, reason = null, requestKey = null }) {
-  const balance = batch.quantity + quantity;
-  await tx.stockBatch.update({ where: { id: batch.id }, data: { quantity: balance } });
-  await tx.stockMovement.create({
-    data: { hospitalId: user.hospitalId, batchId: batch.id, change, quantity, balance, reason, requestKey, createdById: user.id },
-  });
+/** A batch as it is now, locked until the transaction ends. */
+async function lockBatch(tx, id) {
+  const [batch] = await tx.$queryRaw`SELECT id, quantity, held, medicine_id, value, unit_cost FROM stock_batches WHERE id = ${id} FOR UPDATE`;
+  return batch;
 }
 
-/** A delivery. `requestKey` makes the same one sent twice count once. */
+/** One of this hospital's batches, locked, with whether its medicine is controlled. */
+export async function lockOwnBatch(tx, user, id) {
+  const found = await tx.stockBatch.findFirst({ where: { id, hospitalId: user.hospitalId }, select: { medicineId: true } });
+  if (!found) throw ApiError.notFound('Batch not found');
+  const isControlled = await lockIfControlled(tx, found.medicineId);
+  return { ...(await lockBatch(tx, id)), isControlled };
+}
+
+/** What `quantity` of a batch cost. The last ones take what is left, so a batch that is empty is worth nothing. */
+function costOf(batch, quantity) {
+  if (quantity === batch.quantity) return Number(batch.value);
+  if (!batch.quantity) return toRupees(toPaisa(batch.unit_cost ?? 0) * quantity);
+  return toRupees(Math.round((toPaisa(batch.value) * quantity) / batch.quantity));
+}
+
+/**
+ * Change a batch the transaction has locked. `value` is what those coming or going
+ * cost, in the same direction. `register` is for a controlled medicine, whose row
+ * the caller locked before its batches: who gets it, and who watched.
+ */
+async function move(tx, user, batch, { change, quantity, value, reason = null, requestKey = null, deliveryId = null, register = null }) {
+  const balance = batch.quantity + quantity;
+  batch.value = toRupees(toPaisa(batch.value) + toPaisa(value));
+  await tx.stockBatch.update({ where: { id: batch.id }, data: { quantity: balance, value: batch.value } });
+  const movement = await tx.stockMovement.create({
+    data: { hospitalId: user.hospitalId, batchId: batch.id, change, quantity, balance, value, reason, requestKey, deliveryId, createdById: user.id },
+    select: { id: true },
+  });
+  if (register) await writeInRegister(tx, user, batch.medicine_id, movement.id, register);
+  return movement.id;
+}
+
+/** Put some of a locked batch aside, or with a negative number no longer. */
+export async function hold(tx, batch, quantity) {
+  batch.held += quantity;
+  await tx.stockBatch.update({ where: { id: batch.id }, data: { held: batch.held } });
+}
+
+/** What was put aside leaves the stock for good. `user` is who put it aside. Gives the movement's id. */
+export async function takeHeld(tx, user, batch, { quantity, reason, witnessId }) {
+  await hold(tx, batch, -quantity);
+  return move(tx, user, batch, { change: 'WRITTEN_OFF', quantity: -quantity, value: -costOf(batch, quantity), reason, register: batch.isControlled ? { witnessId } : null });
+}
+
+/** Put medicines into their batch, which is made if it is new. `value` is what they cost altogether. Gives the batch's id. */
+export async function addToBatch(tx, user, { medicineId, batchNo, expiresOn, quantity, unitCost, value, reason, requestKey, deliveryId }) {
+  const isControlled = await lockIfControlled(tx, medicineId);
+  const key = { medicineId, batchNo, expiresOn: toDateColumn(expiresOn) };
+  const { id } = await tx.stockBatch.upsert({
+    where: { medicineId_batchNo_expiresOn: key },
+    create: { ...key, hospitalId: user.hospitalId, quantity: 0, unitCost },
+    update: unitCost === null ? {} : { unitCost },
+    select: { id: true },
+  });
+  const batch = await lockBatch(tx, id);
+  await move(tx, user, batch, { change: 'RECEIVED', quantity, value: value ?? toRupees(toPaisa(unitCost ?? batch.unit_cost ?? 0) * quantity), reason, requestKey, deliveryId, register: isControlled ? {} : null });
+  return id;
+}
+
+/** Stock that came without a supplier's invoice, such as what was on the shelf at the start. Deliveries are delivery.service.js. `requestKey` makes the same one sent twice count once. */
 export async function receiveStock(user, body) {
   const medicine = await findMedicine(user.hospitalId, Number(body.medicineId) || 0);
   const batchNo = readText(body, 'batchNo', 'Batch number', { maxLength: 60, required: true });
@@ -36,19 +94,8 @@ export async function receiveStock(user, body) {
   const alreadyReceived = () =>
     prisma.stockMovement.findUnique({ where: { hospitalId_requestKey: { hospitalId: user.hospitalId, requestKey } }, select: { id: true } });
   if (!(await alreadyReceived())) {
-    const key = { medicineId: medicine.id, batchNo, expiresOn: toDateColumn(expiresOn) };
     try {
-      await prisma.$transaction(async (tx) => {
-        // More of a batch that is already here adds to it.
-        const { id } = await tx.stockBatch.upsert({
-          where: { medicineId_batchNo_expiresOn: key },
-          create: { ...key, hospitalId: user.hospitalId, quantity: 0, unitCost },
-          update: unitCost === null ? {} : { unitCost },
-          select: { id: true },
-        });
-        const [batch] = await tx.$queryRaw`SELECT id, quantity FROM stock_batches WHERE id = ${id} FOR UPDATE`;
-        await move(tx, user, batch, { change: 'RECEIVED', quantity, requestKey });
-      });
+      await prisma.$transaction((tx) => addToBatch(tx, user, { medicineId: medicine.id, batchNo, expiresOn, quantity, unitCost, requestKey }));
     } catch (error) {
       if (error.code !== 'P2002' || !(await alreadyReceived())) throw error;
     }
@@ -56,89 +103,81 @@ export async function receiveStock(user, body) {
   return getMedicine(user.hospitalId, medicine.id);
 }
 
-/** Lock one of this hospital's batches and change it. `decide(batch)` says how. */
-async function changeBatch(user, batchId, decide) {
-  const medicineId = await prisma.$transaction(async (tx) => {
-    const [batch] = await tx.$queryRaw`
-      SELECT id, quantity, medicine_id FROM stock_batches WHERE id = ${batchId} AND hospital_id = ${user.hospitalId} FOR UPDATE`;
-    if (!batch) throw ApiError.notFound('Batch not found');
-    await move(tx, user, batch, decide(batch));
-    return batch.medicine_id;
-  });
-  return getMedicine(user.hospitalId, medicineId);
-}
-
 /**
  * The shelf was counted and the number is different. `expected` is the number on
  * the screen: if someone sold from this batch while it was being counted, the
  * count is out of date and has to be done again.
  */
-export function correctStock(user, batchId, body) {
+export async function correctStock(user, batchId, body) {
   const counted = readWholeNumber(body.counted, 'The count', { min: 0, max: MAX_QUANTITY });
   const expected = readWholeNumber(body.expected, 'The number on the screen', { min: 0, max: MAX_QUANTITY });
   const reason = readText(body, 'reason', 'Reason', { maxLength: 255, required: true });
-  return changeBatch(user, batchId, (batch) => {
+  const found = await prisma.stockBatch.findFirst({ where: { id: batchId, hospitalId: user.hospitalId }, select: { medicineId: true } });
+  if (!found) throw ApiError.notFound('Batch not found');
+  const witnessId = await needWitness(user, [found.medicineId], body);
+
+  await prisma.$transaction(async (tx) => {
+    const batch = await lockOwnBatch(tx, user, batchId);
     if (batch.quantity !== expected) {
       throw ApiError.conflict(`This batch changed while you were counting: the system now has ${batch.quantity}. Count again.`, { code: 'STOCK_CHANGED' });
     }
     if (counted === batch.quantity) throw ApiError.badRequest('That is the number already on record');
-    return { change: 'CORRECTED', quantity: counted - batch.quantity, reason };
+    if (counted < batch.held) {
+      throw ApiError.conflict(`${batch.held} of this batch are put aside to be written off. Count them too, or settle the write-off first.`, { code: 'PUT_ASIDE' });
+    }
+    const quantity = counted - batch.quantity;
+    await move(tx, user, batch, { change: 'CORRECTED', quantity, value: Math.sign(quantity) * costOf(batch, Math.abs(quantity)), reason, register: batch.isControlled ? { witnessId } : null });
   });
-}
-
-/** Damaged, expired or lost. */
-export function writeOffStock(user, batchId, body) {
-  const quantity = readWholeNumber(body.quantity, 'Quantity', { min: 1, max: MAX_QUANTITY });
-  const reason = readText(body, 'reason', 'Reason', { maxLength: 255, required: true });
-  return changeBatch(user, batchId, (batch) => {
-    if (quantity > batch.quantity) throw ApiError.conflict(`Only ${batch.quantity} are left in this batch.`, { code: 'OUT_OF_STOCK' });
-    return { change: 'WRITTEN_OFF', quantity: -quantity, reason };
-  });
+  return getMedicine(user.hospitalId, found.medicineId);
 }
 
 /**
  * Take medicines off the shelf: the batch that expires first goes first, and one
- * that has expired never does. `wanted` is `[{ medicine, quantity, ...rest }]`;
- * the answer is one entry per batch used, with `batchId` and the `rest`.
+ * that has expired or is put aside never does. `wanted` is `[{ medicine, quantity, ...rest }]`;
+ * the answer is one entry per batch used, with `batchId`, its `cost` and the `rest`.
  *
  * Batches are locked in one order (by medicine, then expiry), so two sales of the
- * same medicines can't wait on each other.
+ * same medicines can't wait on each other. `register` is what the register of
+ * controlled medicines needs to know.
  */
-export async function takeFromStock(tx, user, wanted) {
+export async function takeFromStock(tx, user, wanted, register = {}) {
   const ids = [...new Set(wanted.map(({ medicine }) => medicine.id))].sort((a, b) => a - b);
   const shelf = new Map();
+  const controlled = new Set();
   for (const id of ids) {
+    if (await lockIfControlled(tx, id)) controlled.add(id);
     shelf.set(id, await tx.$queryRaw`
-      SELECT id, quantity FROM stock_batches
-      WHERE medicine_id = ${id} AND quantity > 0 AND expires_on >= ${localDay()}::date
+      SELECT id, quantity, held, medicine_id, value, unit_cost FROM stock_batches
+      WHERE medicine_id = ${id} AND quantity > held AND expires_on >= ${localDay()}::date
       ORDER BY expires_on, id FOR UPDATE`);
   }
 
   const taken = [];
   for (const { medicine, quantity, ...rest } of wanted) {
     const batches = shelf.get(medicine.id);
-    const left = batches.reduce((sum, batch) => sum + batch.quantity, 0);
+    const left = batches.reduce((sum, batch) => sum + batch.quantity - batch.held, 0);
     if (left < quantity) {
       throw ApiError.conflict(left ? `Only ${left} of ${fullName(medicine)} left.` : `${fullName(medicine)} is out of stock.`, { code: 'OUT_OF_STOCK' });
     }
     let missing = quantity;
     for (const batch of batches) {
-      const amount = Math.min(missing, batch.quantity);
+      const amount = Math.min(missing, batch.quantity - batch.held);
       if (!amount) continue;
-      await move(tx, user, batch, { change: 'GIVEN_OUT', quantity: -amount });
+      const cost = costOf(batch, amount);
+      await move(tx, user, batch, { change: 'GIVEN_OUT', quantity: -amount, value: -cost, register: controlled.has(medicine.id) ? register : null });
       batch.quantity -= amount;
       missing -= amount;
-      taken.push({ ...rest, medicineId: medicine.id, batchId: batch.id, quantity: amount });
+      taken.push({ ...rest, medicineId: medicine.id, batchId: batch.id, quantity: amount, cost });
     }
   }
   return taken;
 }
 
-/** Put returned medicines back in the batches they came from. */
-export async function putBack(tx, user, lines, reason) {
-  for (const { batchId, quantity } of [...lines].sort((a, b) => a.medicineId - b.medicineId || a.batchId - b.batchId)) {
-    const [batch] = await tx.$queryRaw`SELECT id, quantity FROM stock_batches WHERE id = ${batchId} FOR UPDATE`;
-    await move(tx, user, batch, { change: 'RETURNED', quantity, reason });
+/** Put returned medicines back in the batches they came from, for what they cost when they went out. */
+export async function putBack(tx, user, lines, reason, register = {}) {
+  for (const { medicineId, batchId, quantity, cost } of [...lines].sort((a, b) => a.medicineId - b.medicineId || a.batchId - b.batchId)) {
+    const isControlled = await lockIfControlled(tx, medicineId);
+    await move(tx, user, await lockBatch(tx, batchId), { change: 'RETURNED', quantity, value: Number(cost), reason, register: isControlled ? register : null });
   }
 }
 
@@ -150,11 +189,11 @@ export async function stockAlerts(hospitalId) {
       SELECT m.id FROM medicines m
       LEFT JOIN stock_batches b ON b.medicine_id = m.id AND b.expires_on >= ${localDay()}::date
       WHERE m.hospital_id = ${hospitalId} AND m.is_active
-      GROUP BY m.id HAVING COALESCE(SUM(b.quantity), 0) <= m.low_stock_at
+      GROUP BY m.id HAVING COALESCE(SUM(b.quantity - b.held), 0) <= m.low_stock_at
       ORDER BY m.name, m.id LIMIT ${ALERT_LENGTH}`,
     prisma.stockBatch.findMany({
-      where: { hospitalId, quantity: { gt: 0 }, expiresOn: { lte: soon } },
-      select: { id: true, batchNo: true, expiresOn: true, quantity: true, medicine: { select: { id: true, name: true, strength: true } } },
+      where: { hospitalId, quantity: { gt: prisma.stockBatch.fields.held }, expiresOn: { lte: soon } },
+      select: { id: true, batchNo: true, expiresOn: true, quantity: true, held: true, medicine: { select: { id: true, name: true, strength: true } } },
       orderBy: [{ expiresOn: 'asc' }, { id: 'asc' }],
       take: ALERT_LENGTH,
     }),
@@ -163,9 +202,9 @@ export async function stockAlerts(hospitalId) {
   const today = localDay();
   return {
     low: await withAvailable(low),
-    expiring: batches.map((batch) => {
+    expiring: batches.map(({ held, ...batch }) => {
       const expiresOn = fromDateColumn(batch.expiresOn);
-      return { ...batch, expiresOn, isExpired: expiresOn < today };
+      return { ...batch, quantity: batch.quantity - held, expiresOn, isExpired: expiresOn < today };
     }),
   };
 }

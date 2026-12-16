@@ -8,7 +8,12 @@ import { randomInt } from 'node:crypto';
 const ALPHABET = '23456789ABCDEFGHJKMNPQRSTVWXYZ';
 const LENGTH = 8;
 
-export const newBookingCode = () => Array.from({ length: LENGTH }, () => ALPHABET[randomInt(ALPHABET.length)]).join('');
+const randomCode = (length) => Array.from({ length }, () => ALPHABET[randomInt(ALPHABET.length)]).join('');
+
+export const newBookingCode = () => randomCode(LENGTH);
+
+/** In the address of the waiting-room screen: long enough that nobody finds one by trying. */
+export const newBoardCode = () => randomCode(20);
 
 /** What was typed or scanned, as stored: "k7qm-4xpa" -> "K7QM4XPA". Null when it can't be a code. */
 export function cleanBookingCode(raw) {

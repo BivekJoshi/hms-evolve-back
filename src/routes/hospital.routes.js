@@ -9,8 +9,10 @@ import {
   reschedule,
 } from '../controllers/hospital/appointment.controller.js';
 import { askForBed } from '../controllers/hospital/admission.controller.js';
+import { getAudit } from '../controllers/hospital/audit.controller.js';
 import { addBill, getBillingOptions, getBills, getOneBill, refund } from '../controllers/hospital/bill.controller.js';
 import { addService, editService, getServices } from '../controllers/hospital/priceList.controller.js';
+import { getColleagues, getReferrals } from '../controllers/hospital/patientRecord.controller.js';
 import { addTaxRule, editTaxRule, getTaxRules } from '../controllers/hospital/taxRule.controller.js';
 import { checkInPatient, getTicket, walkIn } from '../controllers/hospital/checkIn.controller.js';
 import { addDepartment, editDepartment, getDepartments } from '../controllers/hospital/department.controller.js';
@@ -48,10 +50,16 @@ import {
   uploadMyDocument,
   viewMyDocument,
 } from '../controllers/hospital/kyb.controller.js';
+import { cancelFromVisit as cancelImaging, orderFromVisit as orderImaging } from '../controllers/hospital/imaging.controller.js';
 import { cancelFromVisit, orderFromVisit } from '../controllers/hospital/labOrder.controller.js';
+import { deleteLogo, editLetterhead, getLetterhead, putLogo, viewLogo } from '../controllers/hospital/letterhead.controller.js';
+import { getNotices, getUnread, markRead } from '../controllers/hospital/notice.controller.js';
 import { addPatient, editPatient, getOnePatient, getPatients } from '../controllers/hospital/patient.controller.js';
-import { getBedReport, getDepositReport, getIncome, getMedicineReport } from '../controllers/hospital/report.controller.js';
-import { addStaff, editStaff, getStaff } from '../controllers/hospital/staff.controller.js';
+import { addTemplate, checkForVisit, dropTemplate, getTemplates } from '../controllers/hospital/prescribing.controller.js';
+import { callNext, callPatient, getWaitingRoom, turnOffBoard, turnOnBoard } from '../controllers/hospital/queue.controller.js';
+import { addCall, getCalls, getReminders } from '../controllers/hospital/reminder.controller.js';
+import { getBedReport, getDepositReport, getIncome, getMedicineReport, getTheatreReport, getWaitingReport } from '../controllers/hospital/report.controller.js';
+import { addStaff, dropStaffTwoStep, editStaff, getStaff, getStaffAccess, signStaffOut } from '../controllers/hospital/staff.controller.js';
 import {
   addConsultationNote,
   addPatientAllergy,
@@ -60,20 +68,32 @@ import {
   getVisit,
   putConsultation,
 } from '../controllers/hospital/visit.controller.js';
+import { getHandovers, getNurses, getWardBoard, handOverWard, takeOverWard } from '../controllers/hospital/wardChart.controller.js';
 import { addWard, addWardBeds, editBed, editWard, getWards } from '../controllers/hospital/ward.controller.js';
+import { getLimits, getWarnings, putLimits } from '../controllers/hospital/warningLimit.controller.js';
+import { audit } from '../middleware/audit.js';
 import { requireAuth, requireHospital, requirePermission } from '../middleware/auth.js';
 import { idParam } from '../middleware/idParam.js';
 import { kybGate } from '../middleware/kybGate.js';
 import { receiveDocument } from '../middleware/upload.js';
 import admissionRoutes from './admission.routes.js';
+import imagingRoutes from './imaging.routes.js';
 import labRoutes from './lab.routes.js';
+import equipmentRoutes from './equipment.routes.js';
+import licenceRoutes from './licence.routes.js';
 import pharmacyRoutes from './pharmacy.routes.js';
+import purchasingRoutes from './purchasing.routes.js';
+import recordRoutes from './record.routes.js';
+import taskRoutes from './task.routes.js';
+import accountsRoutes from './accounts.routes.js';
+import hrRoutes from './hr.routes.js';
+import theatreRoutes from './theatre.routes.js';
 
 /** Routes for a signed-in hospital account. Mounted at /api/hospital. */
 const router = Router();
 
 router.use(requireAuth, requireHospital);
-for (const name of ['documentId', 'accountId', 'staffId', 'departmentId', 'doctorId', 'timeOffId', 'patientId', 'appointmentId', 'taxRuleId', 'serviceId', 'billId', 'allergyId', 'orderId', 'wardId', 'bedId', 'insurerId', 'insuranceId']) {
+for (const name of ['documentId', 'accountId', 'staffId', 'departmentId', 'doctorId', 'timeOffId', 'patientId', 'appointmentId', 'taxRuleId', 'serviceId', 'billId', 'allergyId', 'orderId', 'imagingOrderId', 'wardId', 'bedId', 'insurerId', 'insuranceId', 'templateId', 'handoverId']) {
   router.param(name, idParam);
 }
 
@@ -92,6 +112,21 @@ router.put('/kyb/plan', chooseMyPlan);
 
 // Everything else needs a verified (ACTIVE) hospital.
 router.use(kybGate);
+router.use(audit);
+
+// For everyone who works here
+router.get('/notifications', getNotices);
+router.get('/notifications/unread', getUnread);
+router.post('/notifications/read', markRead);
+router.use('/tasks', taskRoutes);
+
+// Patients to phone
+router.get('/reminders', requirePermission('appointment:book'), getReminders);
+router.get('/reminders/calls', requirePermission('appointment:book'), getCalls);
+router.post('/reminders', requirePermission('appointment:book'), addCall);
+
+router.get('/audit', requirePermission('audit:view'), getAudit);
+
 router.get('/overview', requirePermission('dashboard:view'), getOverview);
 
 // Staff accounts
@@ -99,6 +134,17 @@ router.use('/staff', requirePermission('staff:manage'));
 router.get('/staff', getStaff);
 router.post('/staff', addStaff);
 router.patch('/staff/:staffId', editStaff);
+router.get('/staff/:staffId/access', getStaffAccess);
+router.delete('/staff/:staffId/sessions', signStaffOut);
+router.delete('/staff/:staffId/two-step', dropStaffTwoStep);
+
+// What is printed at the top of every paper
+router.get('/logo', viewLogo);
+router.use('/letterhead', requirePermission('letterhead:manage'));
+router.get('/letterhead', getLetterhead);
+router.put('/letterhead', editLetterhead);
+router.put('/letterhead/logo', receiveDocument, putLogo);
+router.delete('/letterhead/logo', deleteLogo);
 
 // Departments
 router.use('/departments', requirePermission('department:manage'));
@@ -114,6 +160,12 @@ router.put('/doctors/:doctorId', requirePermission('doctor:manage'), editDoctor)
 router.post('/doctors/:doctorId/time-off', requirePermission('doctor:manage'), addDoctorTimeOff);
 router.delete('/doctors/:doctorId/time-off/:timeOffId', requirePermission('doctor:manage'), deleteDoctorTimeOff);
 
+// The waiting-room screen
+router.use('/waiting-room', requirePermission('doctor:manage'));
+router.get('/waiting-room', getWaitingRoom);
+router.post('/waiting-room', turnOnBoard);
+router.delete('/waiting-room', turnOffBoard);
+
 // Patients
 router.use('/patients', requirePermission('patient:manage'));
 router.get('/patients', getPatients);
@@ -126,6 +178,10 @@ router.put('/patients/:patientId/insurance/:insuranceId', editPatientInsurance);
 router.delete('/patients/:patientId/insurance/:insuranceId', deletePatientInsurance);
 router.post('/patients/:patientId/insurance/:insuranceId/card', receiveDocument, uploadCard);
 router.get('/patients/:patientId/insurance/:insuranceId/card', viewCard);
+
+// Referrals, as the lists people work through; each one is in the patient's record (record.routes.js)
+router.get('/referrals', requirePermission('referral:view'), getReferrals);
+router.get('/referrals/doctors', requirePermission('consultation:write'), getColleagues);
 
 // Insurers, set up by the admin
 router.use('/insurers', requirePermission('insurer:manage'));
@@ -144,6 +200,8 @@ router.post('/appointments/:appointmentId/reschedule', bookingDesk, reschedule);
 router.post('/appointments/:appointmentId/cancel', bookingDesk, cancel);
 router.post('/appointments/:appointmentId/no-show', bookingDesk, noShow);
 router.post('/appointments/:appointmentId/check-in', requirePermission('appointment:check-in'), checkInPatient);
+router.post('/appointments/call-next', requirePermission('appointment:complete'), callNext);
+router.post('/appointments/:appointmentId/call', requirePermission('appointment:complete'), callPatient);
 router.post('/appointments/:appointmentId/complete', requirePermission('appointment:complete'), complete);
 
 // The medical side of a visit: readings and allergies for nurses and doctors, the rest for the doctor
@@ -153,11 +211,19 @@ router.get('/appointments/:appointmentId/visit', bedside, getVisit);
 router.post('/appointments/:appointmentId/vitals', bedside, addVitals);
 router.post('/appointments/:appointmentId/allergies', bedside, addPatientAllergy);
 router.delete('/appointments/:appointmentId/allergies/:allergyId', bedside, deletePatientAllergy);
+router.post('/appointments/:appointmentId/check-medicines', doctorOnly, checkForVisit);
 router.put('/appointments/:appointmentId/consultation', doctorOnly, putConsultation);
 router.post('/appointments/:appointmentId/consultation/notes', doctorOnly, addConsultationNote);
 router.post('/appointments/:appointmentId/lab-orders', doctorOnly, orderFromVisit);
 router.post('/appointments/:appointmentId/lab-orders/:orderId/cancel', doctorOnly, cancelFromVisit);
+router.post('/appointments/:appointmentId/imaging-orders', doctorOnly, orderImaging);
+router.post('/appointments/:appointmentId/imaging-orders/:imagingOrderId/cancel', doctorOnly, cancelImaging);
 router.post('/appointments/:appointmentId/admission', doctorOnly, askForBed);
+
+// Notes a doctor writes often
+router.get('/note-templates', doctorOnly, getTemplates);
+router.post('/note-templates', doctorOnly, addTemplate);
+router.delete('/note-templates/:templateId', doctorOnly, dropTemplate);
 
 // Tax rules and the price list, set up by the admin
 router.use(['/tax-rules', '/services'], requirePermission('billing:setup'));
@@ -189,10 +255,26 @@ router.patch('/wards/:wardId', wardSetup, editWard);
 router.post('/wards/:wardId/beds', wardSetup, addWardBeds);
 router.patch('/beds/:bedId', wardSetup, editBed);
 
-// Hospital stays, pharmacy and laboratory
+// Everyone in the hospital now, for the nurses and doctors of a shift
+const onWard = requirePermission('vitals:record');
+router.get('/ward-board', onWard, getWardBoard);
+router.get('/ward-board/nurses', onWard, getNurses);
+router.post('/ward-board/handovers', onWard, handOverWard);
+router.post('/ward-board/handovers/:handoverId/take', onWard, takeOverWard);
+router.get('/wards/:wardId/handovers', onWard, getHandovers);
+
+// Hospital stays, pharmacy, laboratory and radiology
+router.use('/records', recordRoutes);
 router.use('/admissions', admissionRoutes);
 router.use('/pharmacy', pharmacyRoutes);
+router.use('/theatre', theatreRoutes);
+router.use('/hr', hrRoutes);
+router.use('/licences', licenceRoutes);
+router.use('/equipment', equipmentRoutes);
+router.use('/accounts', accountsRoutes);
+router.use('/purchasing', purchasingRoutes);
 router.use('/lab', labRoutes);
+router.use('/imaging', imagingRoutes);
 
 // Reports
 router.use('/reports', requirePermission('report:view'));
@@ -200,6 +282,14 @@ router.get('/reports/income', getIncome);
 router.get('/reports/deposits', getDepositReport);
 router.get('/reports/beds', getBedReport);
 router.get('/reports/medicines', getMedicineReport);
+router.get('/reports/theatre', getTheatreReport);
+router.get('/reports/waiting', getWaitingReport);
+
+// Limits the admin sets, and which of them are passed now
+router.get('/warnings', requirePermission('dashboard:view'), getWarnings);
+router.use('/limits', requirePermission('limit:manage'));
+router.get('/limits', getLimits);
+router.put('/limits', putLimits);
 
 // Tickets
 router.get('/tickets/:code', requirePermission('appointment:check-in'), getTicket);

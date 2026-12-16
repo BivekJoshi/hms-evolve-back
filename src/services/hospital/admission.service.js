@@ -1,14 +1,20 @@
+import { BedUrgency } from '@prisma/client';
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { paginate } from '../../utils/pagination.js';
-import { readId, readText, readWholeNumber } from '../../utils/readBody.js';
+import { readChoice, readId, readText, readWholeNumber } from '../../utils/readBody.js';
 import { admissionsFor, countAdmissions, findAdmission, isListed, LISTS, openAdmission, readAdmissionRows } from './admissionView.service.js';
 import { getBill, issueBill, oncePerPayment, prepareBill, startBill } from './bill.service.js';
 import { lockDeposit, payIn, readPaidIn } from './deposit.service.js';
 import { findDoctor } from './doctor.service.js';
+import { openSteps } from './leaving.service.js';
+import { notify } from './notice.service.js';
 import { getPatient } from './patient.service.js';
+import { assertAlive } from './patientBooking.service.js';
 import { listServices } from './priceList.service.js';
 import { accountLines, accountSelect, addCharges, assertAccountOpen, assertAdmitted, cancelCharges, lockStay } from './stayAccount.service.js';
+import { homeDay } from './stayPlan.service.js';
+import { endSurgeriesOf } from './surgery.service.js';
 
 /**
  * Hospital stays from the front desk: a bed, moving, the account, and the final
@@ -28,9 +34,11 @@ export async function listAdmissions(user, query) {
 }
 
 const readNote = (body) => readText(body, 'note', 'The note', { maxLength: 255 });
+const readExpectedDays = (body) => (body.expectedDays ? readWholeNumber(body.expectedDays, 'How many days', { min: 1, max: 365 }) : null);
 
 /** Refuse a second stay. Run with the patient locked, so two desks at once can't both get past it. */
 async function assertNotHere(tx, patientId) {
+  await assertAlive(tx, patientId);
   const open = await tx.admission.findFirst({
     where: { patientId, status: { in: ['REQUESTED', 'ADMITTED'] } },
     select: { status: true, stays: { where: { endedAt: null }, select: { wardName: true, bedName: true } } },
@@ -46,11 +54,14 @@ async function assertNotHere(tx, patientId) {
 /** A doctor decides during a visit that the patient should stay. The front desk then finds a bed. */
 export async function requestAdmission(user, { patientId, appointmentId }, body) {
   const note = readNote(body);
-  await prisma.$transaction(async (tx) => {
+  const urgency = readChoice(body.urgency ?? 'ROUTINE', Object.values(BedUrgency), 'Say how soon the bed is needed');
+  const expectedDays = readExpectedDays(body);
+  const { patient } = await prisma.$transaction(async (tx) => {
     await lockDeposit(tx, patientId);
     await assertNotHere(tx, patientId);
-    await tx.admission.create({ data: { hospitalId: user.hospitalId, patientId, appointmentId, doctorId: user.id, note, createdById: user.id } });
+    return tx.admission.create({ data: { hospitalId: user.hospitalId, patientId, appointmentId, doctorId: user.id, note, urgency, expectedDays, createdById: user.id }, select: { patient: { select: { name: true } } } });
   });
+  await notify(user, { roles: ['RECEPTIONIST'], text: `${user.name} asks for a bed for ${patient.name}${urgency === 'EMERGENCY' ? ', at once' : ''}`, page: 'ADMISSIONS', isUrgent: urgency !== 'ROUTINE' });
 }
 
 /** Put a locked stay in a bed. Of two desks giving out the same bed, the second is told. */
@@ -82,7 +93,7 @@ export async function admitPatient(user, id, body) {
   else {
     const doctor = await findDoctor(user.hospitalId, readId(body.doctorId, 'Choose a doctor'));
     ({ id: patientId } = await getPatient(user.hospitalId, readId(body.patientId, 'Choose a patient')));
-    columns = { hospitalId: user.hospitalId, patientId, doctorId: doctor.id, note: readNote(body), createdById: user.id };
+    columns = { hospitalId: user.hospitalId, patientId, doctorId: doctor.id, note: readNote(body), expectedDays: readExpectedDays(body), createdById: user.id };
   }
 
   const admissionId = await prisma.$transaction(async (tx) => {
@@ -103,7 +114,8 @@ export async function admitPatient(user, id, body) {
       data: { lastAdmissionNo: { increment: 1 } },
       select: { lastAdmissionNo: true },
     });
-    await tx.admission.update({ where: { id }, data: { status: 'ADMITTED', admissionNo: lastAdmissionNo, admittedAt, admittedById: user.id } });
+    const { expectedDays } = await tx.admission.findUnique({ where: { id }, select: { expectedDays: true } });
+    await tx.admission.update({ where: { id }, data: { homeOn: homeDay(expectedDays), status: 'ADMITTED', admissionNo: lastAdmissionNo, admittedAt, admittedById: user.id } });
     if (paid) await payIn(tx, user, patientId, paid);
     return id;
   });
@@ -134,11 +146,14 @@ export async function cancelAdmission(user, id, body) {
       tx.admissionCharge.count({ where: { admissionId: id, cancelledAt: null } }),
       tx.consultation.count({ where: { admissionId: id } }),
       tx.vitalSigns.count({ where: { admissionId: id } }),
+      tx.surgery.count({ where: { admissionId: id, inRoomAt: { not: null } } }),
     ]);
     if (used.some(Boolean)) {
       throw ApiError.conflict('This patient has already been treated. Discharge them with a final bill instead.', { code: 'HAS_RECORDS' });
     }
+    await endSurgeriesOf(tx, user, id);
     await tx.bedStay.updateMany({ where: { admissionId: id, endedAt: null }, data: { endedAt: new Date() } });
+    await tx.patientNurse.updateMany({ where: { admissionId: id, endedAt: null }, data: { endedAt: new Date() } });
     await tx.admission.update({ where: { id }, data: { status: 'CANCELLED', cancelReason } });
   });
   return openAdmission(user, id);
@@ -202,8 +217,10 @@ export async function dischargePatient(user, id, payment) {
           throw ApiError.conflict('Something was just added to or taken off this account. Check the new total.', { code: 'TOTAL_CHANGED' });
         }
         if (stay.status === 'ADMITTED') {
+          await endSurgeriesOf(tx, user, id);
           await tx.bedStay.updateMany({ where: { admissionId: id, endedAt: null }, data: { endedAt: now } });
-          await tx.admission.update({ where: { id }, data: { status: 'DISCHARGED', dischargedAt: now, dischargedById: user.id } });
+          await tx.patientNurse.updateMany({ where: { admissionId: id, endedAt: null }, data: { endedAt: now } });
+          await tx.admission.update({ where: { id }, data: { status: 'DISCHARGED', dischargedAt: now, dischargedById: user.id, openAtLeaving: await openSteps(tx, id) } });
         }
         const newId = await issueBill(tx, prepared);
         await tx.admission.update({ where: { id }, data: { paidBillId: newId } });

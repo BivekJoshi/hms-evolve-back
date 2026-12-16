@@ -4,6 +4,7 @@ import { toPaisa, toRupees } from '../../utils/billMath.js';
 import { paginate } from '../../utils/pagination.js';
 import { readMethod } from '../../utils/paymentMethod.js';
 import { isId, readPrice, readText } from '../../utils/readBody.js';
+import { readLetterhead } from './letterhead.service.js';
 
 /**
  * Money a patient pays in advance: when admitted, or for treatment later on.
@@ -198,19 +199,11 @@ export async function getDeposit(user, patientId) {
       orderBy: { id: 'desc' },
       take: HISTORY_LENGTH,
     }),
-    prisma.hospital.findUnique({
-      where: { id: user.hospitalId },
-      select: { name: true, phone: true, kyb: { select: { panVat: true, street: true, city: true } } },
-    }),
+    readLetterhead(user.hospitalId),
   ]);
   return {
     patient,
-    hospital: {
-      name: hospital.name,
-      phone: hospital.phone,
-      panVat: hospital.kyb?.panVat ?? null,
-      address: [hospital.kyb?.street, hospital.kyb?.city].filter(Boolean).join(', ') || null,
-    },
+    hospital,
     entries: entries.map(({ createdBy, amount, balance, ...entry }) => ({
       ...entry,
       amount: Number(amount),

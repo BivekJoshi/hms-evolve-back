@@ -1,0 +1,65 @@
+import { NOTICE_PAGES } from '../../config/notices.js';
+import prisma from '../../lib/prisma.js';
+import { paginate } from '../../utils/pagination.js';
+import { isId } from '../../utils/readBody.js';
+
+/** What the app tells one person: a report is ready, a task was given to them. */
+
+const KEEP_DAYS = 90;
+const DAY = 24 * 60 * 60 * 1000;
+
+/**
+ * Tell people (`to`, their ids) or everyone with a role (`roles`) about something
+ * `user` did; never `user` themselves. Call it after the change is saved: if telling
+ * fails, the change still stands.
+ */
+export async function notify(user, { to = [], roles = [], text, page, targetId = null, isUrgent = false }) {
+  try {
+    if (!NOTICE_PAGES.includes(page)) throw new Error(`"${page}" is not a page a notice can lead to`);
+    const people = await prisma.user.findMany({
+      where: { hospitalId: user.hospitalId, isActive: true, id: { not: user.id }, OR: [{ id: { in: to.filter(Boolean) } }, { role: { in: roles } }] },
+      select: { id: true },
+    });
+    if (!people.length) return;
+    const notice = { hospitalId: user.hospitalId, text: text.slice(0, 255), page, targetId, isUrgent };
+    await prisma.notice.createMany({ data: people.map(({ id }) => ({ ...notice, userId: id })) });
+  } catch (error) {
+    console.error('A notice could not be sent:', error);
+  }
+}
+
+/** Where whoever ordered something reads the answer: in the visit, in the stay, or on the order itself. */
+export function placeOf({ id, appointmentId, admissionId }, orderPage) {
+  if (admissionId) return { page: 'STAY', targetId: admissionId };
+  if (appointmentId) return { page: 'VISIT', targetId: appointmentId };
+  return { page: orderPage, targetId: id };
+}
+
+const unreadOf = (user) => prisma.notice.count({ where: { userId: user.id, readAt: null } });
+
+export async function listNotices(user, query) {
+  const where = { userId: user.id, ...(query.unread ? { readAt: null } : {}) };
+  const [page, unread] = await Promise.all([
+    paginate(query, {
+      count: () => prisma.notice.count({ where }),
+      find: (range) =>
+        prisma.notice.findMany({ where, ...range, select: { id: true, text: true, page: true, targetId: true, isUrgent: true, createdAt: true, readAt: true }, orderBy: { id: 'desc' } }),
+    }),
+    unreadOf(user),
+  ]);
+  return { ...page, unread };
+}
+
+/** For the number on the bell, which is asked for often. */
+export async function countUnread(user) {
+  const [unread, urgent] = await Promise.all([unreadOf(user), prisma.notice.count({ where: { userId: user.id, readAt: null, isUrgent: true } })]);
+  return { unread, urgent };
+}
+
+/** Mark one as read, or with no id all of them. Old ones are cleared away at the same time. */
+export async function readNotices(user, body) {
+  const now = new Date();
+  await prisma.notice.updateMany({ where: { userId: user.id, readAt: null, ...(isId(body.id) ? { id: body.id } : {}) }, data: { readAt: now } });
+  await prisma.notice.deleteMany({ where: { userId: user.id, readAt: { not: null }, createdAt: { lt: new Date(now - KEEP_DAYS * DAY) } } });
+  return countUnread(user);
+}

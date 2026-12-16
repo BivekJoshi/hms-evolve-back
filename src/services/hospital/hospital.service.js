@@ -1,3 +1,4 @@
+import { ACCOUNTS } from '../../config/accounts.js';
 import prisma from '../../lib/prisma.js';
 import { hospitalPlanSelect, publicHospitalSelect, sessionUserSelect } from '../../lib/selects.js';
 import { toPlan } from '../platform/plan.service.js';
@@ -5,8 +6,9 @@ import { toPlan } from '../platform/plan.service.js';
 export const hasHospital = async () => (await prisma.hospital.count({ take: 1 })) > 0;
 
 /**
- * Self-signup: a hospital (PENDING_KYB), its empty KYB dossier and its first
- * ADMIN, in one transaction so there is never a hospital without an admin.
+ * Self-signup: a hospital (PENDING_KYB), its empty KYB dossier, the accounts its
+ * books start with and its first ADMIN, in one transaction so there is never a
+ * hospital without an admin.
  * The dossier starts with what signup already knows, so nobody types it twice.
  */
 export async function registerHospital({ hospitalName, hospitalPhone, adminName, email, hashedPassword }) {
@@ -15,6 +17,7 @@ export async function registerHospital({ hospitalName, hospitalPhone, adminName,
       data: {
         name: hospitalName,
         phone: hospitalPhone,
+        accounts: { create: ACCOUNTS },
         kyb: {
           create: {
             legalName: hospitalName,

@@ -1,0 +1,56 @@
+import prisma from '../../lib/prisma.js';
+import { ApiError } from '../../utils/ApiError.js';
+import { fromDateColumn, localDay, toDateColumn } from '../../utils/localTime.js';
+import { moveDay } from '../../utils/payMath.js';
+import { readDay, readId } from '../../utils/readBody.js';
+import { assertAdmitted, lockStay } from './stayAccount.service.js';
+
+/**
+ * Who looks after a patient on the ward, and when they will probably go home.
+ * Whether this person may open the stay is asked first, in the controller.
+ */
+
+const LONGEST_DAYS = 365;
+
+/** The day a patient should go home, from what the doctor expected when asking for the bed. */
+export const homeDay = (expectedDays) => (expectedDays ? toDateColumn(moveDay(localDay(), expectedDays)) : null);
+
+export const toNurse = ([turn]) => turn?.nurse ?? null;
+/** The nurse who looks after a patient now, for `toNurse`. */
+export const nurseSelect = { where: { endedAt: null }, select: { nurse: { select: { id: true, name: true } } }, take: 1 };
+
+/** Give the patient of a locked stay to a nurse, or to nobody. The turn before it ends and is kept. */
+export async function changeNurse(tx, user, admissionId, nurseId) {
+  const current = await tx.patientNurse.findFirst({ where: { admissionId, endedAt: null }, select: { id: true, nurseId: true } });
+  if ((current?.nurseId ?? null) === nurseId) return;
+  if (current) await tx.patientNurse.update({ where: { id: current.id }, data: { endedAt: new Date() } });
+  if (nurseId) await tx.patientNurse.create({ data: { admissionId, nurseId, givenById: user.id } });
+}
+
+/** `{ nurseId }`, or null when nobody in particular does. */
+export async function setNurse(user, id, body) {
+  const nurseId = body.nurseId === null ? null : readId(body.nurseId, 'Choose a nurse');
+  if (nurseId && !(await prisma.user.count({ where: { id: nurseId, hospitalId: user.hospitalId, role: 'NURSE', isActive: true } }))) {
+    throw ApiError.badRequest('Choose a nurse who works here');
+  }
+  await prisma.$transaction(async (tx) => {
+    assertAdmitted(await lockStay(tx, user, id));
+    await changeNurse(tx, user, id, nurseId);
+  });
+}
+
+/** `{ homeOn }`: a day from today on, or null when it can't be told yet. */
+export async function setHomeDay(user, id, body) {
+  const day = body.homeOn ? readDay(body.homeOn, 'The day') : null;
+  if (day && (day < localDay() || day > moveDay(localDay(), LONGEST_DAYS))) throw ApiError.badRequest('Choose a day from today on, within a year');
+  await prisma.$transaction(async (tx) => {
+    assertAdmitted(await lockStay(tx, user, id));
+    await tx.admission.update({ where: { id }, data: { homeOn: day && toDateColumn(day) } });
+  });
+}
+
+/** Every nurse, for giving patients to one. */
+export const listNurses = (hospitalId) =>
+  prisma.user.findMany({ where: { hospitalId, role: 'NURSE', isActive: true }, select: { id: true, name: true }, orderBy: [{ name: 'asc' }, { id: 'asc' }] });
+
+export const toHomeDay = fromDateColumn;

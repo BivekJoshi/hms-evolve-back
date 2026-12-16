@@ -29,3 +29,15 @@ export function sendPasswordChangedEmail(user) {
     ].join('\n\n'),
   });
 }
+
+export function sendTwoStepEmail(user, isOn) {
+  return sendMail({
+    to: user.email,
+    subject: `Two-step sign-in is ${isOn ? 'on' : 'off'} for your HMS Evolve account`,
+    text: [
+      `Hello ${user.name},`,
+      isOn ? 'From now on, signing in also needs a code from your phone. Keep your recovery codes somewhere safe.' : 'Signing in now needs only your password. You can turn the second step on again on your account page.',
+      `If you didn't expect this, tell your admin and change your password: ${env.clientUrl}/forgot-password`,
+    ].join('\n\n'),
+  });
+}

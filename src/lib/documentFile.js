@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { env } from '../config/env.js';
+import { ApiError } from '../utils/ApiError.js';
 
 /**
  * Uploaded files live outside any public folder: <UPLOAD_DIR>/<area>/<hospitalId>/<random>.<ext>.
@@ -56,6 +57,32 @@ function fileStore(area) {
 
 export const kybFiles = fileStore('kyb');
 export const insuranceCards = fileStore('insurance-cards');
+export const patientPapers = fileStore('patient-papers');
+export const woundPhotos = fileStore('wound-photos');
+export const staffPapers = fileStore('staff-papers');
+export const licenceFiles = fileStore('licences');
+export const logoFiles = fileStore('logos');
+export const patientPhotos = fileStore('patient-photos');
+
+/**
+ * Keep an uploaded file together with the row that tells of it: `write({ fileKey,
+ * mimeType, fileSize })` makes the row, and if it fails the file goes again.
+ */
+export async function keepDocument(store, hospitalId, file, write) {
+  if (!file) throw ApiError.badRequest('Choose a file');
+  const detected = sniffDocument(file.buffer);
+  if (!detected) throw ApiError.badRequest('Upload a PDF, JPG or PNG file');
+  const fileKey = await store.save(hospitalId, file.buffer, detected.ext);
+  try {
+    return await write({ fileKey, mimeType: detected.mime, fileSize: file.buffer.length });
+  } catch (error) {
+    await store.remove(fileKey);
+    throw error;
+  }
+}
+
+/** Where a kept file is, for sendPrivateFile. */
+export const keptDocument = (store, { title, fileKey, mimeType }) => ({ path: store.pathOf(fileKey), mimeType, fileName: `${title}.${fileKey.split('.').pop()}` });
 
 /** A filename safe to put in a Content-Disposition header. */
 const safeDownloadName = (name) => String(name || 'document').replace(/[^\w.\- ]+/g, '_').slice(0, 150);

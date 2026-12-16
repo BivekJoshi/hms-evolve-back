@@ -7,6 +7,7 @@ export const publicHospitalSelect = {
   name: true,
   phone: true,
   status: true,
+  logoAt: true,
   activatedAt: true,
   createdAt: true,
 };
@@ -20,6 +21,7 @@ export const publicUserSelect = {
   role: true,
   isActive: true,
   lastLogin: true,
+  twoStepOn: true,
   createdAt: true,
   updatedAt: true,
 };
@@ -79,6 +81,7 @@ export const doctorSelect = {
       specialty: true,
       qualification: true,
       registrationNo: true,
+      room: true,
       slotMinutes: true,
       consultationFee: true,
       department: { select: { id: true, name: true } },
@@ -98,6 +101,8 @@ export const patientSelect = {
   phone: true,
   dateOfBirth: true,
   address: true,
+  diedAt: true,
+  photoAt: true,
   createdAt: true,
 };
 
@@ -113,13 +118,15 @@ export const appointmentSelect = {
   cancelReason: true,
   tokenNo: true,
   checkedInAt: true,
+  calledAt: true,
   patient: { select: { id: true, patientNo: true, name: true, gender: true, phone: true, dateOfBirth: true } },
-  doctor: { select: { id: true, name: true, doctorProfile: { select: { specialty: true, consultationFee: true } } } },
+  doctor: { select: { id: true, name: true, doctorProfile: { select: { specialty: true, room: true, consultationFee: true } } } },
   department: { select: { id: true, name: true } },
   paidBill: { select: { id: true, billNo: true, total: true } },
   // Only how far the visit is and when to come back, never what was written.
   consultation: { select: { finishedAt: true, followUpOn: true } },
   labOrders: { select: { status: true } },
+  imagingOrders: { select: { status: true } },
   // To tell the patient what they will pay, tax included.
   hospital: { select: { taxRules: { where: { isActive: true }, select: { name: true, ratePercent: true, appliesTo: true } } } },
 };
@@ -131,6 +138,8 @@ export const vitalsSelect = {
   pulse: true,
   temperature: true,
   oxygen: true,
+  respiration: true,
+  pain: true,
   weight: true,
   createdAt: true,
   recordedBy: { select: { name: true } },
@@ -147,6 +156,8 @@ export const consultationSelect = {
   advice: true,
   followUpOn: true,
   version: true,
+  warnings: true,
+  warningReason: true,
   finishedAt: true,
   doctor: { select: { id: true, name: true, doctorProfile: { select: { qualification: true, registrationNo: true } } } },
   medicines: {
@@ -179,6 +190,7 @@ export const billSelect = {
   patient: { select: { id: true, patientNo: true, name: true, phone: true } },
   dispense: { select: { id: true } },
   labOrder: { select: { id: true, appointmentId: true } },
+  imagingOrder: { select: { id: true, appointmentId: true } },
   createdBy: { select: { name: true } },
   lines: {
     select: { id: true, kind: true, description: true, quantity: true, unitPrice: true, amount: true, taxIncluded: true },

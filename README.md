@@ -19,5 +19,6 @@ Express, Prisma and PostgreSQL. The pages are in `HMS-Frontend`.
 | `npm run db:backup` | Copies the database and uploaded files to `BACKUP_DIR` |
 | `npm run db:restore -- <folder> <database>` | Puts a backup into a new, empty database |
 | `npm run mail:check -- you@example.com` | Sends a test email |
+| `npm run two-step:off -- you@example.com` | Turns two-step sign-in off for an admin who lost their phone and recovery codes |
 
 To install it for a hospital, see [DEPLOY.md](DEPLOY.md).

@@ -58,3 +58,15 @@ export function judge(value, { isText, normalText, low, high }) {
   if (low !== null && number < low) return 'LOW';
   return high !== null && number > high ? 'HIGH' : 'NORMAL';
 }
+
+/** Whether a doctor has to hear of it at once: at or beyond the test's critical limits, or one of its critical answers ("Positive, Growth seen"). */
+export function isCritical(value, { isText, criticalText, criticalLow, criticalHigh }) {
+  if (isText) {
+    const answers = (criticalText ?? '').split(',').map((answer) => answer.trim().toLowerCase()).filter(Boolean);
+    return answers.includes(value.trim().toLowerCase());
+  }
+  const reading = readNumber(value);
+  if (!reading) return false;
+  const [low, high] = [toNumber(criticalLow), toNumber(criticalHigh)];
+  return (reading.sign !== '>' && low !== null && reading.number <= low) || (reading.sign !== '<' && high !== null && reading.number >= high);
+}

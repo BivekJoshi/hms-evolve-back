@@ -18,7 +18,9 @@ import {
   writeRound,
   writeSummary,
 } from '../../services/hospital/admissionCare.service.js';
-import { openAdmission } from '../../services/hospital/admissionView.service.js';
+import { findAdmission, openAdmission } from '../../services/hospital/admissionView.service.js';
+import { tickStep, untickStep } from '../../services/hospital/leaving.service.js';
+import { setHomeDay, setNurse } from '../../services/hospital/stayPlan.service.js';
 import { assertArrived, findVisit, openVisit } from '../../services/hospital/visit.service.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 
@@ -60,6 +62,21 @@ export const discharge = asyncHandler(async (req, res) => {
   const result = await dischargePatient(req.user, id(req), req.body?.payment ?? {});
   res.status(201).json({ success: true, message: 'Patient discharged', ...result });
 });
+
+// Going home, and who looks after the patient
+const onStay = (status, message, change) =>
+  asyncHandler(async (req, res) => {
+    await findAdmission(req.user, id(req));
+    await change(req);
+    res.status(status).json({ success: true, message, admission: await openAdmission(req.user, id(req)) });
+  });
+/** POST /admissions/:id/leaving — `{ step, note }` */
+export const tickLeaving = onStay(201, 'Ticked', (req) => tickStep(req.user, id(req), req.body || {}));
+export const untickLeaving = onStay(200, 'No longer ticked', (req) => untickStep(req.user, id(req), Number(req.params.leavingCheckId)));
+/** PUT /admissions/:id/home-day — `{ homeOn }`, a day or null */
+export const putHomeDay = onStay(200, 'Saved', (req) => setHomeDay(req.user, id(req), req.body || {}));
+/** PUT /admissions/:id/nurse — `{ nurseId }`, or null */
+export const putNurse = onStay(200, 'Saved', (req) => setNurse(req.user, id(req), req.body || {}));
 
 // The ward
 export const addVitals = answer(201, 'Readings saved', recordStayVitals);

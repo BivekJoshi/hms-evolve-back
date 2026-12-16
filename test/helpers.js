@@ -96,3 +96,11 @@ export async function newPatient(desk, values = {}) {
   const { patient } = await desk.post('/hospital/patients', { name: `Patient ${++count}`, gender: 'FEMALE', ...values });
   return patient;
 }
+
+/** Put some of a batch aside and have the admin approve it, so that it leaves the stock. */
+export async function writeOff(pharmacist, admin, batchId, values) {
+  const raised = await pharmacist.post(`/hospital/pharmacy/stock/${batchId}/write-off`, { kind: 'DAMAGED', reason: 'Broken', requestKey: `write-off-${++count}`, ...values });
+  if (raised.status >= 300) return raised;
+  const { rows } = await admin.get('/hospital/pharmacy/write-offs?pageSize=100');
+  return admin.post(`/hospital/pharmacy/write-offs/${rows.at(-1).id}/approve`);
+}

@@ -54,3 +54,9 @@ const readable = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kathmandu', 
 
 /** The hospital's day at this moment, for a sentence: "15 Dec 2026". */
 export const sayDay = (date) => readable.format(date);
+
+const readableTime = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kathmandu', hour: 'numeric', minute: '2-digit' });
+const readableShortDay = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kathmandu', day: 'numeric', month: 'short' });
+
+/** "16 Dec, 10:30 AM" */
+export const sayMoment = (date) => `${readableShortDay.format(date)}, ${readableTime.format(date)}`;

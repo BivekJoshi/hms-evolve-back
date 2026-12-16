@@ -16,6 +16,7 @@
     "db:backup": "node scripts/backup.js",
     "db:restore": "node scripts/restore.js",
     "mail:check": "node scripts/checkMail.js",
+    "two-step:off": "node scripts/turnOffTwoStep.js",
     "pretest": "node test/prepareDatabase.js",
     "test": "node --test --test-concurrency=1 test/*.test.js"
   },

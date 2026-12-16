@@ -9,7 +9,7 @@ import { readChoice, readEmail, readFlag, readText } from '../../utils/readBody.
 /** A hospital's staff accounts, managed by its admin. */
 
 /** Every role inside a hospital. SUPER_ADMIN is deliberately not one a hospital can give. */
-const STAFF_ROLES = ['ADMIN', 'DOCTOR', 'NURSE', 'RECEPTIONIST', 'PHARMACIST', 'LAB_TECHNICIAN', 'ACCOUNTANT', 'STAFF'];
+export const STAFF_ROLES = ['ADMIN', 'DOCTOR', 'NURSE', 'RECEPTIONIST', 'PHARMACIST', 'LAB_TECHNICIAN', 'RADIOGRAPHER', 'ACCOUNTANT', 'STAFF'];
 
 const readRole = (value) => readChoice(value, STAFF_ROLES, 'Choose a role from the list');
 
@@ -113,6 +113,8 @@ export async function updateStaff(hospitalId, staffId, body, actingUserId) {
     ...(data.role === 'DOCTOR'
       ? [prisma.doctorProfile.upsert({ where: { userId: staffId }, update: {}, create: { userId: staffId } })]
       : []),
+    // Someone who has left can't finish anything: others with the role can take it.
+    ...(switchesOff ? [prisma.staffTask.updateMany({ where: { assigneeId: staffId, status: 'OPEN' }, data: { assigneeId: null, role: person.role } })] : []),
     ...(switchesOff || data.password ? [prisma.session.deleteMany({ where: { userId: staffId } })] : []),
   ]);
   return updated;

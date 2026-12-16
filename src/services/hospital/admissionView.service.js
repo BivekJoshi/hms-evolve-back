@@ -6,10 +6,15 @@ import { calculateBill } from '../../utils/billMath.js';
 import { isId } from '../../utils/readBody.js';
 import { hideNames } from './bill.service.js';
 import { depositColumns, toDeposit } from './deposit.service.js';
+import { readForDoctor as readImaging } from './imagingOrder.service.js';
 import { orderSelect, toOrder } from './labOrder.service.js';
+import { readLeaving } from './leaving.service.js';
+import { letterheadSelect, toLetterhead } from './letterhead.service.js';
 import { toPatient } from './patient.service.js';
 import { accountLines, accountSelect } from './stayAccount.service.js';
+import { nurseSelect, toHomeDay, toNurse } from './stayPlan.service.js';
 import { listTaxRules } from './taxRule.service.js';
+import { readAlerts } from './patientAlerts.service.js';
 import { readAllergies, readHistory, toConsultation, toVitals } from './visit.service.js';
 
 /**
@@ -29,7 +34,7 @@ const LAB_LENGTH = 50;
  * Doctors can open anyone who is in the hospital now, because whoever is on duty
  * looks after them; once discharged, only patients they treated.
  */
-function visibleTo(user) {
+export function staysOf(user) {
   const allowed = permissionsOf(user.role);
   const here = { status: 'ADMITTED' };
   if (allowed.includes('consultation:write')) {
@@ -46,11 +51,18 @@ const admissionSelect = {
   appointmentId: true,
   status: true,
   note: true,
+  urgency: true,
+  expectedDays: true,
+  homeOn: true,
+  outcome: true,
+  outcomeNote: true,
+  nurses: nurseSelect,
   cancelReason: true,
   createdAt: true,
   admittedAt: true,
   readyAt: true,
   dischargedAt: true,
+  openAtLeaving: true,
   patient: { select: { ...patientSelect, ...depositColumns } },
   doctor: { select: { id: true, name: true } },
   paidBill: { select: { id: true, billNo: true, total: true } },
@@ -58,11 +70,13 @@ const admissionSelect = {
 };
 
 /** The stay without anything medical; `canSeeMoney` adds what it has come to. */
-function toAdmission({ patient, stays, charges, paidBill, ...admission }, { canSeeMoney, taxRules }) {
+function toAdmission({ patient, stays, charges, paidBill, nurses, homeOn, ...admission }, { canSeeMoney, taxRules }) {
   const { depositTreatment, depositMedicine, ...person } = patient;
   const bed = stays.at(-1);
   const base = {
     ...admission,
+    homeOn: toHomeDay(homeOn),
+    nurse: toNurse(nurses),
     patient: toPatient(person),
     bed: bed ? { wardName: bed.wardName, bedName: bed.bedName } : null,
     paidBill: paidBill && { ...paidBill, total: Number(paidBill.total) },
@@ -91,7 +105,7 @@ export function admissionsFor(user, search) {
   const number = Number(search);
   return {
     AND: [
-      visibleTo(user),
+      staysOf(user),
       search
         ? {
             OR: [
@@ -112,7 +126,8 @@ export async function readAdmissionRows(user, { where, status, range }) {
       where: { ...where, ...STATUSES[status] },
       ...range,
       select: admissionSelect,
-      orderBy: status === 'REQUESTED' ? { id: 'asc' } : status === 'DISCHARGED' ? { dischargedAt: 'desc' } : { admittedAt: 'desc' },
+      // The most urgent first: the enum is in that order.
+      orderBy: status === 'REQUESTED' ? [{ urgency: 'desc' }, { id: 'asc' }] : status === 'DISCHARGED' ? { dischargedAt: 'desc' } : { admittedAt: 'desc' },
     }),
     canSeeMoney ? listTaxRules(user.hospitalId, { activeOnly: true }) : [],
   ]);
@@ -126,7 +141,7 @@ export const LISTS = Object.keys(STATUSES);
 
 /** A stay this person may open, or "not found". */
 export async function findAdmission(user, id, select = { id: true, status: true, patientId: true }) {
-  const admission = await prisma.admission.findFirst({ where: { AND: [visibleTo(user), { id }] }, select });
+  const admission = await prisma.admission.findFirst({ where: { AND: [staysOf(user), { id }] }, select });
   if (!admission) throw ApiError.notFound("This stay can't be opened. The patient may have gone home.");
   return admission;
 }
@@ -145,6 +160,7 @@ async function readCharges(user, admissionId) {
       kind: true,
       dispenseId: true,
       labOrderId: true,
+      imagingOrderId: true,
       description: true,
       quantity: true,
       unitPrice: true,
@@ -160,11 +176,10 @@ async function readCharges(user, admissionId) {
 }
 
 /** What the final bill would be now, as the payment form needs it. */
-async function readAccount(user, admission, taxRules) {
+function readAccount(user, admission, taxRules) {
   const lines = accountLines(admission);
   const { total, taxes, subtotal } = calculateBill(lines, taxRules);
-  const pendingTests = await prisma.labOrder.count({ where: { admissionId: admission.id, status: { in: ['WAITING', 'SAMPLED'] } } });
-  return { lines: hideNames(user, lines, { merge: true }), subtotal, taxes, total, taxRules, pendingTests };
+  return { lines: hideNames(user, lines, { merge: true }), subtotal, taxes, total, taxRules };
 }
 
 /** A doctor's note as the nurses need it: the medicines and instructions, not the findings. */
@@ -172,9 +187,10 @@ const toOrders = ({ complaint, findings, diagnosis, notes, ...orders }) => ({ ..
 
 async function readCare(user, { id, appointmentId, patient }) {
   const isDoctor = permissionsOf(user.role).includes('consultation:write');
-  const [vitals, allergies, consultations, ...more] = await Promise.all([
+  const [vitals, allergies, alerts, consultations, ...more] = await Promise.all([
     prisma.vitalSigns.findMany({ where: { admissionId: id }, select: vitalsSelect, orderBy: { id: 'desc' }, take: 100 }),
     readAllergies(patient.id),
+    readAlerts(user, patient.id),
     // The visit it began with, then every round and summary, newest first.
     prisma.consultation.findMany({
       where: { finishedAt: { not: null }, OR: [{ admissionId: id }, ...(appointmentId ? [{ appointmentId }] : [])] },
@@ -190,13 +206,14 @@ async function readCare(user, { id, appointmentId, patient }) {
             take: LAB_LENGTH,
           }),
           readHistory(user.hospitalId, patient.id, { appointmentId, admissionId: id }),
+          readImaging(user.hospitalId, patient.id, { admissionId: id }),
         ]
       : []),
   ]);
   const notes = consultations.map(toConsultation);
-  if (!isDoctor) return { vitals: vitals.map(toVitals), ...allergies, notes: notes.map(toOrders) };
-  const [labOrders, history] = more;
-  return { vitals: vitals.map(toVitals), ...allergies, notes, labOrders: labOrders.map((order) => toOrder(order, 'lab')), ...history };
+  if (!isDoctor) return { vitals: vitals.map(toVitals), ...allergies, alerts, notes: notes.map(toOrders) };
+  const [labOrders, history, imagingOrders] = more;
+  return { vitals: vitals.map(toVitals), ...allergies, alerts, notes, labOrders: labOrders.map((order) => toOrder(order, 'lab')), imagingOrders, ...history };
 }
 
 export async function openAdmission(user, id) {
@@ -205,7 +222,7 @@ export async function openAdmission(user, id) {
   const admission = await findAdmission(user, id, {
     ...admissionSelect,
     createdBy: { select: { name: true } },
-    hospital: { select: { name: true, phone: true, kyb: { select: { street: true, city: true } } } },
+    hospital: { select: letterheadSelect },
   });
   const { createdBy, hospital, ...stay } = admission;
   const taxRules = canSeeMoney ? await listTaxRules(user.hospitalId, { activeOnly: true }) : [];
@@ -215,18 +232,20 @@ export async function openAdmission(user, id) {
   if (allowed.includes('vitals:record')) readMedical = readCare(user, stay);
   else if (isPharmacist) readMedical = readAllergies(stay.patient.id);
 
-  const [charges, account, care] = await Promise.all([
+  const [charges, account, care, leaving] = await Promise.all([
     worksWithCharges ? readCharges(user, id) : undefined,
     canSeeMoney ? readAccount(user, stay, taxRules) : undefined,
     readMedical ?? undefined,
+    readLeaving(stay),
   ]);
   return {
     ...toAdmission(stay, { canSeeMoney, taxRules }),
     createdBy: createdBy.name,
     // For the printed summary.
-    hospital: { name: hospital.name, phone: hospital.phone, address: [hospital.kyb?.street, hospital.kyb?.city].filter(Boolean).join(', ') || null },
+    hospital: toLetterhead(hospital),
     charges,
     account,
     care,
+    leaving,
   };
 }

@@ -190,7 +190,7 @@ test('the whole stay: rounds, medicines, tests and services go on one bill, less
     ['Medicines', 1, 1000],
     ['Dressing', 2, 200],
   ]);
-  assert.deepEqual([admission.account.total, admission.account.pendingTests], [6700, 1]);
+  assert.deepEqual([admission.account.total, admission.leaving.resultsToCome], [6700, 1]);
 
   assert.equal((await desk.post(`${stay.path}/discharge`, pay(6700))).code, 'NO_SUMMARY');
   await doctor.post(`${stay.path}/summary`, { advice: 'Rest', editor: key() }).then((answer) => assert.equal(answer.status, 400)); // no diagnosis

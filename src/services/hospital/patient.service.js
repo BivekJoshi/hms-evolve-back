@@ -10,21 +10,22 @@ import { isId, readChoice, readDay, readText } from '../../utils/readBody.js';
 
 export const toPatient = (patient) => ({ ...patient, dateOfBirth: fromDateColumn(patient.dateOfBirth) });
 
-/** Newest first, or by name, phone or patient number when searching. */
-export async function listPatients(hospitalId, query) {
+/** Patients by name, phone or number. */
+export function searchPatients(query) {
   const search = query.search?.toString().trim();
-  const where = {
-    hospitalId,
-    ...(search
-      ? {
-          OR: [
-            { name: { contains: search, mode: 'insensitive' } },
-            { phone: { contains: search } },
-            ...(isId(Number(search)) ? [{ patientNo: Number(search) }] : []),
-          ],
-        }
-      : {}),
+  if (!search) return {};
+  return {
+    OR: [
+      { name: { contains: search, mode: 'insensitive' } },
+      { phone: { contains: search } },
+      ...(isId(Number(search)) ? [{ patientNo: Number(search) }] : []),
+    ],
   };
+}
+
+/** Newest first. */
+export async function listPatients(hospitalId, query) {
+  const where = { hospitalId, ...searchPatients(query) };
   const page = await paginate(query, {
     count: () => prisma.patient.count({ where }),
     find: (range) => prisma.patient.findMany({ where, ...range, select: patientSelect, orderBy: { id: 'desc' } }),

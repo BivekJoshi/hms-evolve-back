@@ -30,7 +30,7 @@ export function calculateBill(lines, rules, discount = 0) {
 
   const taxable = { ALL: 0 };
   let before = 0;
-  for (const kind of ['CONSULTATION', 'SERVICE', 'MEDICINE', 'LAB', 'BED']) {
+  for (const kind of ['CONSULTATION', 'SERVICE', 'MEDICINE', 'LAB', 'IMAGING', 'BED']) {
     const size = sum(lines.filter((line) => line.kind === kind && !line.taxIncluded).map(amount));
     // Rounding the running total, not each share, makes the shares add up to the discount.
     const share = (upTo) => (subtotal ? Math.round((off * upTo) / subtotal) : 0);

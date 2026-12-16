@@ -1,14 +1,18 @@
-import { changePassword, signIn, signUp, updateProfile } from '../../services/auth/auth.service.js';
+import { changePassword, finishSignIn, signIn, signUp, updateProfile } from '../../services/auth/auth.service.js';
 import { requestPasswordReset, resetPassword } from '../../services/auth/passwordReset.service.js';
 import { endSession } from '../../services/auth/session.service.js';
 import { toSession } from '../../services/auth/user.service.js';
+import { writeSignIn } from '../../services/hospital/audit.service.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { readEmail } from '../../utils/readBody.js';
 import { clearSessionCookie, readSessionId, setSessionCookie } from '../../utils/token.js';
 
+/** The browser that asks, for the list of devices on the account page. */
+const whereFrom = (req) => ({ ip: req.ip, device: req.get('user-agent') });
+
 /** POST /api/auth/signup — registers a hospital and signs its first admin in. */
 export const signup = asyncHandler(async (req, res) => {
-  const { user, session } = await signUp(req.body || {});
+  const { user, session } = await signUp(req.body || {}, whereFrom(req));
   setSessionCookie(res, session);
   res.status(201).json({
     success: true,
@@ -17,12 +21,20 @@ export const signup = asyncHandler(async (req, res) => {
   });
 });
 
-/** POST /api/auth/login */
-export const login = asyncHandler(async (req, res) => {
-  const { user, session } = await signIn(req.body || {});
+const letIn = (res, { user, session }) => {
   setSessionCookie(res, session);
   res.status(200).json({ success: true, message: 'Logged in successfully', ...toSession(user) });
+};
+
+/** POST /api/auth/login — answers `{ ticket }` and signs nobody in when the account has two-step sign-in. */
+export const login = asyncHandler(async (req, res) => {
+  const { ticket, ...signedIn } = await signIn(req.body || {}, whereFrom(req));
+  if (ticket) return res.status(200).json({ success: true, message: 'Enter the code from your app', ticket });
+  letIn(res, signedIn);
 });
+
+/** POST /api/auth/login/code — `{ ticket, code }` */
+export const loginWithCode = asyncHandler(async (req, res) => letIn(res, await finishSignIn(req.body || {}, whereFrom(req))));
 
 /** POST /api/auth/logout — works with an expired session too. */
 export const logout = asyncHandler(async (req, res) => {
@@ -46,6 +58,7 @@ export const updateMe = asyncHandler(async (req, res) => {
 /** POST /api/auth/change-password */
 export const changeMyPassword = asyncHandler(async (req, res) => {
   await changePassword(req.userId, req.sessionId, req.body || {});
+  await writeSignIn({ userId: req.userId, hospital: req.hospital, kind: 'CHANGED', text: 'Changed their own password', ip: req.ip });
   res.status(200).json({ success: true, message: 'Password changed. Your other devices have been signed out.' });
 });
 

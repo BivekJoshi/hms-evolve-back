@@ -9,6 +9,7 @@ import { readMethod } from '../../utils/paymentMethod.js';
 import { isId, readId, readPrice, readText, readWholeNumber } from '../../utils/readBody.js';
 import { findAppointment } from './appointment.service.js';
 import { lockDeposit, payFromDeposit, refundToDeposit, splitDeposit } from './deposit.service.js';
+import { readLetterhead } from './letterhead.service.js';
 import { getPatient } from './patient.service.js';
 import { insuranceDiscounts } from './patientInsurance.service.js';
 import { listServices } from './priceList.service.js';
@@ -28,12 +29,14 @@ const MAX_ITEMS = 30;
 /**
  * Names of medicines and tests tell what someone is treated for, so those lines
  * just say "Medicine" outside the pharmacy, and "Lab test". A long stay would be a
- * page of them, so with `merge` the hidden lines of one kind become one.
+ * page of them, so with `merge` the hidden lines of one kind become one. Kinds in
+ * `show` keep their names.
  */
-export function hideNames(user, lines, { merge = false, showLab = false } = {}) {
+export function hideNames(user, lines, { merge = false, show = [] } = {}) {
   const hidden = {
     MEDICINE: permissionsOf(user.role).includes('pharmacy:dispense') ? null : ['Medicine', 'Medicines'],
-    LAB: showLab ? null : ['Lab test', 'Lab tests'],
+    LAB: show.includes('LAB') ? null : ['Lab test', 'Lab tests'],
+    IMAGING: show.includes('IMAGING') ? null : ['X-ray or scan', 'X-rays and scans'],
   };
   const merged = new Map();
   return lines.flatMap((line) => {
@@ -53,7 +56,7 @@ export function hideNames(user, lines, { merge = false, showLab = false } = {}) 
 }
 
 /** A bill as this person may see it. Tests the front desk ordered itself keep their names. */
-export function toBill(user, { lines, refund, createdBy, dispense, labOrder, ...bill }) {
+export function toBill(user, { lines, refund, createdBy, dispense, labOrder, imagingOrder, ...bill }) {
   const money = (row, fields) => Object.fromEntries(fields.map((field) => [field, Number(row[field])]));
   return {
     ...bill,
@@ -61,10 +64,11 @@ export function toBill(user, { lines, refund, createdBy, dispense, labOrder, ...
     createdBy: createdBy.name,
     isPharmacy: Boolean(dispense),
     labOrderId: labOrder?.id ?? null,
+    imagingOrderId: imagingOrder?.id ?? null,
     lines: hideNames(
       user,
       lines.map((line) => ({ ...line, ...money(line, ['unitPrice', 'amount']) })),
-      { merge: Boolean(bill.admissionId), showLab: labOrder?.appointmentId === null },
+      { merge: Boolean(bill.admissionId), show: [...(labOrder?.appointmentId === null ? ['LAB'] : []), ...(imagingOrder?.appointmentId === null ? ['IMAGING'] : [])] },
     ),
     refund: refund && { ...refund, ...money(refund, ['amount', 'toDeposit']), createdBy: refund.createdBy.name },
   };
@@ -260,19 +264,12 @@ export function createBill(user, body) {
 
 /** A bill with what its receipt needs, the hospital's own details included. */
 export async function getBill(user, id) {
-  const [bill, hospital] = await Promise.all([
+  const [bill, seller] = await Promise.all([
     prisma.bill.findFirst({ where: { id, hospitalId: user.hospitalId }, select: billSelect }),
-    prisma.hospital.findUnique({
-      where: { id: user.hospitalId },
-      select: { name: true, phone: true, kyb: { select: { panVat: true, street: true, city: true } } },
-    }),
+    readLetterhead(user.hospitalId),
   ]);
   if (!bill) throw ApiError.notFound('Bill not found');
-  const { kyb, ...seller } = hospital;
-  return {
-    ...toBill(user, bill),
-    seller: { ...seller, panVat: kyb?.panVat ?? null, address: [kyb?.street, kyb?.city].filter(Boolean).join(', ') || null },
-  };
+  return { ...toBill(user, bill), seller };
 }
 
 /**
@@ -402,12 +399,21 @@ export async function refundBill(user, id, body) {
       if (order?.status === 'SAMPLED') {
         throw ApiError.conflict('The lab is working on these tests. They can be refunded before a sample is taken, or once they are done.', { code: 'LAB_WORKING' });
       }
+      const [pictures] = await tx.$queryRaw`SELECT id, status, EXISTS (SELECT 1 FROM imaging_order_studies s WHERE s.order_id = o.id AND s.taken_at IS NOT NULL) AS started
+        FROM imaging_orders o WHERE paid_bill_id = ${id} FOR UPDATE`;
+      if (pictures?.started && pictures.status !== 'DONE') {
+        throw ApiError.conflict('Radiology is working on this order. It can be refunded before a picture is taken, or once it is done.', { code: 'RADIOLOGY_WORKING' });
+      }
       await writeRefund(tx, refund);
       await tx.admission.updateMany({ where: { paidBillId: id }, data: { paidBillId: null } });
       await tx.appointment.updateMany({ where: { paidBillId: id }, data: { paidBillId: null } });
       if (order) {
         const status = order.status === 'WAITING' ? 'UNPAID' : order.status;
         await tx.labOrder.update({ where: { id: order.id }, data: { paidBillId: null, status } });
+      }
+      if (pictures) {
+        const status = pictures.status === 'WAITING' ? 'UNPAID' : pictures.status;
+        await tx.imagingOrder.update({ where: { id: pictures.id }, data: { paidBillId: null, status } });
       }
     });
   } catch (error) {

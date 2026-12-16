@@ -1,10 +1,14 @@
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
-import { judge, rangeFor, readNumber } from '../../utils/labRange.js';
+import { isCritical, judge, rangeFor, readNumber } from '../../utils/labRange.js';
 import { fromDateColumn } from '../../utils/localTime.js';
 import { isId, readText } from '../../utils/readBody.js';
+import { raiseCritical } from './criticalResult.service.js';
+import { controlProblems } from './labControl.service.js';
 import { getLabOrder } from './labOrder.service.js';
 import { partSelect } from './labTest.service.js';
+import { notify, placeOf } from './notice.service.js';
+import { closeSendOuts, outsideLabs, writeSendOut } from './sendOut.service.js';
 
 /**
  * The lab's own work: samples and results. Every change locks the order first,
@@ -18,11 +22,18 @@ async function lockOrder(tx, user, id) {
     select: {
       id: true,
       status: true,
-      patient: { select: { gender: true, dateOfBirth: true } },
+      patientId: true,
+      orderedById: true,
+      orderedBy: { select: { role: true } },
+      appointmentId: true,
+      admissionId: true,
+      patient: { select: { name: true, gender: true, dateOfBirth: true } },
       samples: { where: { rejectedAt: null }, select: { id: true, type: true } },
+      sendOuts: { where: { status: { not: 'CANCELLED' } }, select: { id: true, status: true, lab: { select: { name: true } }, tests: { select: { orderTestId: true } } } },
       tests: {
         select: {
           id: true,
+          testId: true,
           name: true,
           sample: true,
           test: { select: { parts: { select: partSelect, orderBy: { position: 'asc' } } } },
@@ -81,10 +92,33 @@ export async function rejectSample(user, sampleId, body) {
     if (order.tests.some((test) => test.sample === sample.type && test.reports.length)) {
       throw ApiError.conflict('Results were already entered from this sample. Correct the results instead.', { code: 'HAS_RESULTS' });
     }
+    const away = order.sendOuts.find((item) => item.status === 'SENT' && item.tests.some(({ orderTestId }) => order.tests.some((test) => test.id === orderTestId && test.sample === sample.type)));
+    if (away) throw ApiError.conflict(`This sample is at ${away.lab.name}. Cancel that first.`, { code: 'SENT_OUT' });
     await tx.labSample.update({ where: { id: sampleId }, data: { rejectedAt: new Date(), rejectedById: user.id, rejectReason } });
     await tx.labOrder.update({ where: { id: order.id }, data: { status: 'WAITING' } });
   });
   return getLabOrder(user, sample.orderId);
+}
+
+/** Samples that another laboratory measures (sendOut.service.js). */
+export async function sendAway(user, id, body) {
+  await prisma.$transaction(async (tx) => writeSendOut(tx, user, await lockOrder(tx, user, id), body));
+  return getLabOrder(user, id);
+}
+
+/** It didn't go after all, or the other laboratory couldn't do it: these tests are ours again. */
+export async function callBack(user, sendOutId, body) {
+  const cancelReason = readText(body, 'reason', 'Reason', { maxLength: 255, required: true });
+  const sendOut = await prisma.sendOut.findFirst({ where: { id: sendOutId, hospitalId: user.hospitalId }, select: { orderId: true } });
+  if (!sendOut) throw ApiError.notFound('Nothing was sent under this number');
+  await prisma.$transaction(async (tx) => {
+    const order = await lockOrder(tx, user, sendOut.orderId);
+    const now = order.sendOuts.find((item) => item.id === sendOutId);
+    if (now?.status !== 'SENT') throw ApiError.conflict(now ? 'The results are already back.' : 'This was already cancelled.', { code: 'CLOSED' });
+    if (now.tests.some(({ orderTestId }) => order.tests.some((test) => test.id === orderTestId && test.reports.length))) throw ApiError.conflict('Some of its results are already in.', { code: 'HAS_RESULTS' });
+    await tx.sendOut.update({ where: { id: sendOutId }, data: { status: 'CANCELLED', cancelReason, closedAt: new Date(), closedById: user.id } });
+  });
+  return getLabOrder(user, sendOut.orderId);
 }
 
 /** The values typed for one test as result rows, judged against this patient's ranges. Parts left blank were not measured. */
@@ -101,7 +135,7 @@ function readResults(test, values, patient) {
     const value = number ? number.text : text;
     const range = rangeFor(part, patient);
     const { position, name, unit, isText, normalText } = part;
-    return [{ position, name, unit, value, ...range, normalText, flag: judge(value, { isText, normalText, ...range }) }];
+    return [{ position, name, unit, value, ...range, normalText, flag: judge(value, { isText, normalText, ...range }), isCritical: isCritical(value, part) }];
   });
   if (!rows.length) throw ApiError.badRequest(`Enter at least one result for ${test.name}`);
   return rows;
@@ -115,16 +149,25 @@ const sameValues = (report, rows) =>
  * `[{ id, values: { 1: "12.5" }, version?, reason? }]`, keyed by part. A test that
  * already has results gets a new report: that needs the `version` being replaced
  * and a reason. Sending the same values again changes nothing.
+ *
+ * While the control of a test is off or hasn't been run, `controlReason` says why
+ * its results can be trusted all the same. A critical result is told at once.
  */
 export async function saveResults(user, id, body) {
   if (!Array.isArray(body.tests) || !body.tests.length || !body.tests.every((item) => isId(item?.id) && item.values && typeof item.values === 'object')) {
     throw ApiError.badRequest('Enter the results first');
   }
 
-  await prisma.$transaction(async (tx) => {
+  const controlReason = readText(body, 'controlReason', 'The reason', { maxLength: 255 });
+
+  const news = await prisma.$transaction(async (tx) => {
     const order = await lockOrder(tx, user, id);
     const inUse = new Set(order.samples.map((sample) => sample.type));
     const reported = reportedTests(order);
+    let isCorrected = false;
+    const critical = [];
+    const outside = outsideLabs(order.sendOuts);
+    const problems = await controlProblems(tx, user.hospitalId, order.tests.filter((test) => !outside.has(test.id)).map((test) => test.testId));
     const patient = { ...order.patient, dateOfBirth: fromDateColumn(order.patient.dateOfBirth) };
 
     for (const item of body.tests) {
@@ -141,20 +184,37 @@ export async function saveResults(user, id, body) {
       }
       if (latest && !reason) throw ApiError.badRequest(`Write why the results of ${test.name} are corrected`);
 
-      await tx.labReport.create({
+      const problem = outside.has(test.id) ? null : problems.get(test.testId);
+      if (problem && !controlReason) throw ApiError.conflict(`${test.name}: ${problem}`, { code: 'CONTROL_NEEDED' });
+
+      const { id: reportId } = await tx.labReport.create({
         data: {
           orderTestId: test.id,
           version: (latest?.version ?? 0) + 1,
           reason: latest ? reason : null,
+          controlReason: problem ? controlReason : null,
           enteredById: user.id,
           results: { create: rows },
         },
+        select: { id: true },
       });
+      const raised = await raiseCritical(tx, user, order, { reportId, orderTestId: test.id, rows });
+      if (raised) critical.push(raised);
       reported.add(test.id);
+      isCorrected ||= Boolean(latest);
     }
 
+    await closeSendOuts(tx, user, order, reported);
     const status = progress(order, inUse, reported);
     await tx.labOrder.update({ where: { id }, data: { status, ...(status === 'DONE' && order.status !== 'DONE' ? { doneAt: new Date() } : {}) } });
+    const isReady = status === 'DONE' && order.status !== 'DONE';
+    return { order, critical, text: isReady || isCorrected ? `Lab results of ${order.patient.name} ${isReady ? 'are ready' : 'were corrected'}` : null };
   });
+  const place = placeOf(news.order, 'LAB_ORDER');
+  if (news.critical.length) {
+    const [{ doctorId }] = news.critical;
+    const text = `Critical: ${news.order.patient.name}, ${news.critical.map((item) => item.summary).join(', ')}`;
+    await notify(user, { ...(doctorId ? { to: [doctorId] } : { roles: ['DOCTOR'] }), text, isUrgent: true, ...place });
+  } else if (news.text) await notify(user, { to: [news.order.orderedById], text: news.text, ...place });
   return getLabOrder(user, id);
 }
