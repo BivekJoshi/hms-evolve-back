@@ -73,6 +73,7 @@ import { addWard, addWardBeds, editBed, editWard, getWards } from '../controller
 import { getLimits, getWarnings, putLimits } from '../controllers/hospital/warningLimit.controller.js';
 import { audit } from '../middleware/audit.js';
 import { requireAuth, requireHospital, requirePermission } from '../middleware/auth.js';
+import { clockGate } from '../middleware/clockGate.js';
 import { idParam } from '../middleware/idParam.js';
 import { kybGate } from '../middleware/kybGate.js';
 import { receiveDocument } from '../middleware/upload.js';
@@ -88,6 +89,7 @@ import taskRoutes from './task.routes.js';
 import accountsRoutes from './accounts.routes.js';
 import hrRoutes from './hr.routes.js';
 import theatreRoutes from './theatre.routes.js';
+import websiteRoutes from './website.routes.js';
 
 /** Routes for a signed-in hospital account. Mounted at /api/hospital. */
 const router = Router();
@@ -112,6 +114,7 @@ router.put('/kyb/plan', chooseMyPlan);
 
 // Everything else needs a verified (ACTIVE) hospital.
 router.use(kybGate);
+router.use(clockGate);
 router.use(audit);
 
 // For everyone who works here
@@ -272,6 +275,7 @@ router.use('/hr', hrRoutes);
 router.use('/licences', licenceRoutes);
 router.use('/equipment', equipmentRoutes);
 router.use('/accounts', accountsRoutes);
+router.use('/website', websiteRoutes);
 router.use('/purchasing', purchasingRoutes);
 router.use('/lab', labRoutes);
 router.use('/imaging', imagingRoutes);

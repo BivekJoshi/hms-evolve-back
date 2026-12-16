@@ -17,6 +17,7 @@ const WHOLE = {
 const DECIMAL = {
   temperature: ['Temperature (°F)', { min: 80, max: 115 }],
   weight: ['Weight (kg)', { min: 0.3, max: 500 }],
+  height: ['Height (cm)', { min: 20, max: 260 }],
 };
 
 const isBlank = (value) => value === undefined || value === null || value === '';
@@ -45,7 +46,7 @@ export function readReadings(body) {
   return readings;
 }
 
-/** Take a set of readings. A wrong one is corrected by taking another; both stay on record. */
+/** Take a set of readings. A wrong one is put right on the patient's page; both stay on record (patientReadings.service.js). */
 export async function recordVitals(user, appointmentId, body) {
   const appointment = await findVisit(user, appointmentId);
   if (appointment.status !== 'CHECKED_IN') {

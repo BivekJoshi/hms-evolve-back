@@ -55,6 +55,8 @@ export function hideNames(user, lines, { merge = false, show = [] } = {}) {
   });
 }
 
+const isFromDesk = (order) => Boolean(order) && !permissionsOf(order.orderedBy.role).includes('consultation:write');
+
 /** A bill as this person may see it. Tests the front desk ordered itself keep their names. */
 export function toBill(user, { lines, refund, createdBy, dispense, labOrder, imagingOrder, ...bill }) {
   const money = (row, fields) => Object.fromEntries(fields.map((field) => [field, Number(row[field])]));
@@ -68,7 +70,7 @@ export function toBill(user, { lines, refund, createdBy, dispense, labOrder, ima
     lines: hideNames(
       user,
       lines.map((line) => ({ ...line, ...money(line, ['unitPrice', 'amount']) })),
-      { merge: Boolean(bill.admissionId), show: [...(labOrder?.appointmentId === null ? ['LAB'] : []), ...(imagingOrder?.appointmentId === null ? ['IMAGING'] : [])] },
+      { merge: Boolean(bill.admissionId), show: [...(isFromDesk(labOrder) ? ['LAB'] : []), ...(isFromDesk(imagingOrder) ? ['IMAGING'] : [])] },
     ),
     refund: refund && { ...refund, ...money(refund, ['amount', 'toDeposit']), createdBy: refund.createdBy.name },
   };

@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import prisma from '../../lib/prisma.js';
+import { latestReadingFirst, readingsThatCount } from '../../lib/selects.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { toPaisa, toRupees } from '../../utils/billMath.js';
 import { isDay, localDay, onDay } from '../../utils/localTime.js';
@@ -39,12 +40,12 @@ const QUEUE_LIMIT = 1000;
 /**
  * Where prescriptions stand. A medicine is done when as many were given as the
  * doctor wrote, or, if the doctor didn't say, as the pharmacist said it needs. So
- * is all of it once a patient gave back what was left over.
+ * is all of it once a patient gave back what was left over, and one the doctor stopped.
  * `filter` picks them by the consultation `c` and its patient `t`.
  */
 const prescriptionStatuses = (hospitalId, filter, order) => prisma.$queryRaw`
   WITH medicine AS (
-    SELECT c.id, c.finished_at,
+    SELECT c.id, c.finished_at, EXISTS (SELECT 1 FROM medicine_stops s WHERE s.prescribed_id = p.id) AS stopped,
            COALESCE(SUM(l.quantity) FILTER (WHERE r.id IS NULL AND k.id IS NULL), 0) AS given,
            COALESCE(p.quantity, MAX(l.needed) FILTER (WHERE r.id IS NULL AND k.id IS NULL), 1) AS needed
     FROM consultations c
@@ -57,7 +58,7 @@ const prescriptionStatuses = (hospitalId, filter, order) => prisma.$queryRaw`
     WHERE c.hospital_id = ${hospitalId} AND c.finished_at IS NOT NULL AND ${filter}
     GROUP BY c.id, p.id
   )
-  SELECT id, CASE WHEN BOOL_AND(given >= needed) OR EXISTS (SELECT 1 FROM dispenses k WHERE k.consultation_id = medicine.id AND k.rest_of_id IS NOT NULL) THEN 'DONE' WHEN BOOL_OR(given > 0) THEN 'PART' ELSE 'WAITING' END AS status
+  SELECT id, CASE WHEN BOOL_AND(stopped OR given >= needed) OR EXISTS (SELECT 1 FROM dispenses k WHERE k.consultation_id = medicine.id AND k.rest_of_id IS NOT NULL) THEN 'DONE' WHEN BOOL_OR(given > 0) THEN 'PART' ELSE 'WAITING' END AS status
   FROM medicine GROUP BY id, finished_at ORDER BY finished_at ${order}, id LIMIT ${QUEUE_LIMIT}`;
 
 /**
@@ -119,13 +120,15 @@ async function readLines(db, consultationId) {
       quantity: true,
       medicine: { select: medicineSelect },
       given: { where: notReturned, select: { quantity: true, needed: true } },
+      stop: { select: { stoppedAt: true, reason: true, stoppedBy: { select: { name: true } } } },
     },
     orderBy: { position: 'asc' },
   });
-  return lines.map(({ given, quantity, ...line }) => {
+  return lines.map(({ given, quantity, stop, ...line }) => {
     const needed = quantity ?? (given.length ? Math.max(...given.map((item) => item.needed ?? 0)) || null : null);
     const total = given.reduce((sum, item) => sum + item.quantity, 0);
-    return { ...line, quantity, needed, given: total, remaining: needed === null ? null : Math.max(0, needed - total) };
+    const rest = needed === null ? null : Math.max(0, needed - total);
+    return { ...line, stop: stop && { ...stop, stoppedBy: stop.stoppedBy.name }, quantity, needed, given: total, remaining: stop ? 0 : rest };
   });
 }
 
@@ -144,7 +147,7 @@ export async function openPrescription(user, consultationId) {
   const [lines, patient, weighed, allergies, more, taxRules, insurances, allowsControlled] = await Promise.all([
     readLines(prisma, consultationId),
     getPatient(user.hospitalId, patientId),
-    prisma.vitalSigns.findFirst({ where: { patientId, weight: { not: null } }, select: { weight: true, createdAt: true }, orderBy: { id: 'desc' } }),
+    prisma.vitalSigns.findFirst({ where: { patientId, weight: { not: null }, ...readingsThatCount }, select: { weight: true, createdAt: true }, orderBy: latestReadingFirst }),
     prisma.allergy.findMany({ where: { patientId, removedAt: null }, select: { id: true, substance: true, reaction: true, isSevere: true }, orderBy: { id: 'asc' } }),
     prisma.patient.findUnique({ where: { id: patientId }, select: { allergiesCheckedAt: true, ...depositColumns, admissions: currentStaySelect } }),
     listTaxRules(user.hospitalId, { activeOnly: true }),
@@ -209,6 +212,7 @@ async function checkAgainstPrescription(tx, consultationId, wanted) {
   for (const item of wanted.filter((entry) => entry.prescribedId)) {
     const line = lines.get(item.prescribedId);
     if (!line) throw ApiError.badRequest('This medicine is not on the prescription. Open it again.');
+    if (line.stop) throw ApiError.conflict(`${line.stop.stoppedBy} has stopped ${line.name}. It can't be given out any more.`, { code: 'STOPPED' });
     if (item.medicine.saleRule === 'CONTROLLED' && line.medicine && line.medicine.id !== item.medicine.id) {
       throw ApiError.conflict(`The doctor prescribed ${line.name}. A controlled medicine can't take its place.`, { code: 'NOT_AS_PRESCRIBED' });
     }

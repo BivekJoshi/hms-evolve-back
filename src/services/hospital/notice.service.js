@@ -1,4 +1,5 @@
 import { NOTICE_PAGES } from '../../config/notices.js';
+import { permissionsOf } from '../../config/permissions.js';
 import prisma from '../../lib/prisma.js';
 import { paginate } from '../../utils/pagination.js';
 import { isId } from '../../utils/readBody.js';
@@ -28,11 +29,15 @@ export async function notify(user, { to = [], roles = [], text, page, targetId =
   }
 }
 
-/** Where whoever ordered something reads the answer: in the visit, in the stay, or on the order itself. */
-export function placeOf({ id, appointmentId, admissionId }, orderPage) {
+/**
+ * Where whoever ordered something reads the answer: in the visit, in the stay, on the
+ * patient's page when a doctor ordered it there, or on the order itself. `kind` is LAB or IMAGING.
+ */
+export function placeOf({ id, appointmentId, admissionId, patientId, orderedBy }, kind) {
   if (admissionId) return { page: 'STAY', targetId: admissionId };
   if (appointmentId) return { page: 'VISIT', targetId: appointmentId };
-  return { page: orderPage, targetId: id };
+  if (permissionsOf(orderedBy.role).includes('consultation:write')) return { page: `PATIENT_${kind}`, targetId: patientId };
+  return { page: `${kind}_ORDER`, targetId: id };
 }
 
 const unreadOf = (user) => prisma.notice.count({ where: { userId: user.id, readAt: null } });

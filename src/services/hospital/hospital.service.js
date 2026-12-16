@@ -1,9 +1,17 @@
 import { ACCOUNTS } from '../../config/accounts.js';
 import prisma from '../../lib/prisma.js';
 import { hospitalPlanSelect, publicHospitalSelect, sessionUserSelect } from '../../lib/selects.js';
+import { slugsFor } from '../../utils/siteAddress.js';
 import { toPlan } from '../platform/plan.service.js';
 
 export const hasHospital = async () => (await prisma.hospital.count({ take: 1 })) > 0;
+
+async function findFreeSlug(tx, name) {
+  for (const slug of slugsFor(name)) {
+    if (!(await tx.hospital.findUnique({ where: { slug }, select: { id: true } }))) return slug;
+  }
+  return null; // never: there is always a next number
+}
 
 /**
  * Self-signup: a hospital (PENDING_KYB), its empty KYB dossier, the accounts its
@@ -11,11 +19,12 @@ export const hasHospital = async () => (await prisma.hospital.count({ take: 1 })
  * hospital without an admin.
  * The dossier starts with what signup already knows, so nobody types it twice.
  */
-export async function registerHospital({ hospitalName, hospitalPhone, adminName, email, hashedPassword }) {
+async function createHospital({ hospitalName, hospitalPhone, adminName, email, hashedPassword }) {
   return prisma.$transaction(async (tx) => {
     const hospital = await tx.hospital.create({
       data: {
         name: hospitalName,
+        slug: await findFreeSlug(tx, hospitalName),
         phone: hospitalPhone,
         accounts: { create: ACCOUNTS },
         kyb: {
@@ -41,6 +50,18 @@ export async function registerHospital({ hospitalName, hospitalPhone, adminName,
       select: sessionUserSelect,
     });
   });
+}
+
+export const isSlugTaken = (error) => error.code === 'P2002' && String(error.meta?.target).includes('slug');
+
+/** Two hospitals of the same name registering at once may pick the same address: the second picks again. */
+export async function registerHospital(values, tries = 3) {
+  try {
+    return await createHospital(values);
+  } catch (error) {
+    if (tries > 1 && isSlugTaken(error)) return registerHospital(values, tries - 1);
+    throw error;
+  }
 }
 
 /** What the hospital dashboard shows. Only reachable once the hospital is ACTIVE. */

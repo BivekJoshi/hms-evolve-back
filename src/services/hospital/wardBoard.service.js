@@ -1,5 +1,5 @@
 import prisma from '../../lib/prisma.js';
-import { patientSelect, vitalsSelect } from '../../lib/selects.js';
+import { latestReadingFirst, patientSelect, readingsThatCount, vitalsSelect } from '../../lib/selects.js';
 import { lookUp } from './medicineSafety.service.js';
 import { toPatient } from './patient.service.js';
 import { nurseSelect, toHomeDay, toNurse } from './stayPlan.service.js';
@@ -54,7 +54,7 @@ export async function readWardBoard({ hospitalId }) {
       doctor: { select: { id: true, name: true } },
       patient: { select: { ...patientSelect, allergiesCheckedAt: true, allergies: { where: { removedAt: null }, select: { substance: true }, orderBy: { id: 'asc' } } } },
       stays: { where: { endedAt: null }, select: { bedName: true, bedId: true, bed: { select: { ward: { select: { id: true, name: true } } } } } },
-      vitalSigns: { select: vitalsSelect, orderBy: { id: 'desc' }, take: 1 },
+      vitalSigns: { where: readingsThatCount, select: vitalsSelect, orderBy: latestReadingFirst, take: 1 },
       nursingNotes: { where: { kind: 'HANDOVER' }, select: { text: true, createdAt: true, writtenBy: { select: { name: true } } }, orderBy: { id: 'desc' }, take: 1 },
       surgeries: {
         where: { status: { in: ['PLANNED', 'IN_THEATRE', 'RECOVERY'] } },

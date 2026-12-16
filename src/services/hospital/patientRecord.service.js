@@ -3,14 +3,18 @@ import prisma from '../../lib/prisma.js';
 import { patientSelect } from '../../lib/selects.js';
 import { fromDateColumn } from '../../utils/localTime.js';
 import { paginate } from '../../utils/pagination.js';
+import { isId } from '../../utils/readBody.js';
 import { staysOf } from './admissionView.service.js';
 import { visibleTo } from './appointment.service.js';
 import { readLetterhead } from './letterhead.service.js';
-import { searchPatients, toPatient } from './patient.service.js';
+import { toPatient } from './patient.service.js';
 import { findRecord, papersOf, patientsOf, worksWith } from './patientAccess.service.js';
 import { decisionSelect, readProblems, readWarnings, toDecision } from './patientAlerts.service.js';
 import { stillToBook } from './patientBooking.service.js';
 import { readDoctorsElsewhere } from './patientDoctor.service.js';
+import { readNow } from './patientNow.service.js';
+import { filterPatients, readLastSeenFilter } from './patientFilter.service.js';
+import { pageByLastSeen, readLastSeen } from './patientLastSeen.service.js';
 import { referralSelect, toReferral } from './referral.service.js';
 import { readAllergies, readHistory } from './visit.service.js';
 
@@ -27,13 +31,39 @@ import { readAllergies, readHistory } from './visit.service.js';
 
 const RECENT = 20;
 
+/**
+ * Newest first, or narrowed by when they were last here (patientFilter.service.js),
+ * the latest first. A number is also part of many phone numbers, so the patient who
+ * has exactly that number leads the list.
+ */
 export async function listRecords(user, query) {
-  const where = { AND: [patientsOf(user), searchPatients(query)] };
-  const page = await paginate(query, {
-    count: () => prisma.patient.count({ where }),
-    find: (range) => prisma.patient.findMany({ where, ...range, select: patientSelect, orderBy: { id: 'desc' } }),
-  });
-  return { ...page, rows: page.rows.map(toPatient) };
+  const where = { AND: [patientsOf(user), filterPatients(user, query)] };
+  const patientNo = Number(query.search);
+  const exact = isId(patientNo) ? await prisma.patient.findFirst({ where: { AND: [where, { patientNo }] }, select: patientSelect }) : null;
+  const findNewest = (range, others = {}) =>
+    prisma.patient.findMany({ where: { AND: [where, others] }, ...range, select: patientSelect, orderBy: { id: 'desc' } });
+
+  const findPage = async () => {
+    const lastSeen = readLastSeenFilter(query);
+    if (lastSeen) {
+      const candidates = await prisma.patient.findMany({ where, select: { id: true } });
+      const page = await pageByLastSeen(user, candidates.map((patient) => patient.id), lastSeen, query, exact?.id);
+      const found = await prisma.patient.findMany({ where: { id: { in: page.rows } }, select: patientSelect });
+      return { ...page, rows: page.rows.map((id) => found.find((patient) => patient.id === id)) };
+    }
+    return paginate(query, {
+      count: () => prisma.patient.count({ where }),
+      find: async ({ skip, take }) => {
+        if (!exact) return findNewest({ skip, take });
+        const others = { id: { not: exact.id } };
+        return skip ? findNewest({ skip: skip - 1, take }, others) : [exact, ...(await findNewest({ take: take - 1 }, others))];
+      },
+    });
+  };
+
+  const page = await findPage();
+  const seen = await readLastSeen(user, page.rows.map((patient) => patient.id));
+  return { ...page, rows: page.rows.map((patient) => ({ ...toPatient(patient), lastSeen: seen.get(patient.id) ?? null })) };
 }
 
 const by = { select: { name: true } };
@@ -172,8 +202,9 @@ async function readNotes(user, patientId) {
 export async function openRecord(user, patientId) {
   const patient = await findRecord(user, patientId);
   const { isDesk, isMedical, isDoctor } = worksWith(user);
-  const [hospital, contacts, papers, visits, warnings, toBook, health, notes] = await Promise.all([
+  const [hospital, now, contacts, papers, visits, warnings, toBook, health, notes] = await Promise.all([
     readLetterhead(user.hospitalId), // for what is printed
+    readNow(user, patientId, { isMedical }),
     readContacts(patientId),
     readPapers(user, patientId),
     readVisits(user, patientId),
@@ -182,5 +213,5 @@ export async function openRecord(user, patientId) {
     isMedical ? readHealth(patientId) : null,
     isDoctor ? readNotes(user, patientId) : null,
   ]);
-  return { patient, hospital, contacts, papers, ...visits, warnings, toBook, health, notes };
+  return { patient, hospital, now, contacts, papers, ...visits, warnings, toBook, health, notes };
 }

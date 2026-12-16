@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { env } from '../../config/env.js';
 import prisma from '../../lib/prisma.js';
 import { sessionUserSelect } from '../../lib/selects.js';
@@ -27,13 +28,24 @@ export async function findLiveSession(id, ip) {
   const now = new Date();
   const session = await prisma.session.findFirst({
     where: { id, expiresAt: { gt: now } },
-    select: { id: true, lastSeenAt: true, user: { select: sessionUserSelect } },
+    select: { id: true, expiresAt: true, lastSeenAt: true, user: { select: sessionUserSelect } },
   });
   if (session && now - session.lastSeenAt > SEEN_EVERY_MS) {
     // Many rather than one: it may have been ended a moment ago, which is no error.
     await prisma.session.updateMany({ where: { id }, data: { lastSeenAt: now, ip } });
   }
   return session;
+}
+
+/**
+ * Give a sign-in another id, so that the cookie at the old address ends and one at the
+ * new address takes over. Answers the live session, or null when it has moved or ended:
+ * the ticket that names it works once.
+ */
+export async function moveSession(id, ip) {
+  const newId = crypto.randomUUID();
+  const { count } = await prisma.session.updateMany({ where: { id, expiresAt: { gt: new Date() } }, data: { id: newId } });
+  return count ? findLiveSession(newId, ip) : null;
 }
 
 /** Already gone is fine: signing out twice is not an error. */

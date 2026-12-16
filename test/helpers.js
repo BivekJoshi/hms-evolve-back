@@ -66,19 +66,24 @@ export async function newSuperAdmin() {
   return me;
 }
 
-/** A verified hospital with its admin signed in. */
+/** Say they are at work: until then nobody in a hospital can change anything (middleware/clockGate.js). */
+export const arrive = (me) => me.post('/hospital/hr/me/clock', { isHere: true });
+
+/** A verified hospital with its admin signed in and at work. */
 export async function newHospital() {
   const { me, signup } = await newAdmin();
   await prisma.hospital.update({ where: { id: signup.hospital.id }, data: { status: 'ACTIVE' } });
+  await arrive(me);
   return { admin: me, hospitalId: signup.hospital.id, adminId: signup.user.id };
 }
 
-/** A staff member the admin added, signed in. */
+/** A staff member the admin added, signed in and at work. */
 export async function newStaff(admin, role, name = `${role} ${++count}`) {
   const email = `staff${++count}@hospital.test`;
   const { staff } = await admin.post('/hospital/staff', { name, email, role, password: PASSWORD });
   const me = browser();
   await me.post('/auth/login', { email, password: PASSWORD });
+  await arrive(me);
   return { me, id: staff.id, email };
 }
 

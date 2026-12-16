@@ -5,6 +5,7 @@
 export const publicHospitalSelect = {
   id: true,
   name: true,
+  slug: true,
   phone: true,
   status: true,
   logoAt: true,
@@ -26,10 +27,10 @@ export const publicUserSelect = {
   updatedAt: true,
 };
 
-/** A user together with their hospital, as login and check-auth return it. */
+/** A user together with their hospital, as login and check-auth return it. `website` has the colours they work in. */
 export const sessionUserSelect = {
   ...publicUserSelect,
-  hospital: { select: publicHospitalSelect },
+  hospital: { select: { ...publicHospitalSelect, website: { select: { color: true, accent: true, themeMode: true } } } },
 };
 
 /** A KYB document's metadata. `storageKey` (where it sits on disk) stays server-side. */
@@ -101,10 +102,14 @@ export const patientSelect = {
   phone: true,
   dateOfBirth: true,
   address: true,
+  bloodGroup: true,
   diedAt: true,
   photoAt: true,
   createdAt: true,
 };
+
+/** With what only the front desk needs to know. */
+export const patientDetailSelect = { ...patientSelect, email: true, nationalId: true };
 
 /** An appointment with everything its ticket shows, for toAppointment() (services/hospital/appointment.service.js). */
 export const appointmentSelect = {
@@ -141,9 +146,15 @@ export const vitalsSelect = {
   respiration: true,
   pain: true,
   weight: true,
+  height: true,
   createdAt: true,
+  correctedAt: true,
   recordedBy: { select: { name: true } },
 };
+
+/** Readings that count: not those put right since. A correction has the time of the first, so sort by `createdAt`. */
+export const readingsThatCount = { correction: null };
+export const latestReadingFirst = [{ createdAt: 'desc' }, { id: 'desc' }];
 
 /** What the doctor wrote about a visit, for toConsultation() (services/hospital/consultation.service.js). */
 export const consultationSelect = {
@@ -189,8 +200,8 @@ export const billSelect = {
   admissionId: true,
   patient: { select: { id: true, patientNo: true, name: true, phone: true } },
   dispense: { select: { id: true } },
-  labOrder: { select: { id: true, appointmentId: true } },
-  imagingOrder: { select: { id: true, appointmentId: true } },
+  labOrder: { select: { id: true, orderedBy: { select: { role: true } } } },
+  imagingOrder: { select: { id: true, orderedBy: { select: { role: true } } } },
   createdBy: { select: { name: true } },
   lines: {
     select: { id: true, kind: true, description: true, quantity: true, unitPrice: true, amount: true, taxIncluded: true },

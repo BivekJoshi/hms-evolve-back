@@ -1,5 +1,5 @@
 import { addTimeOff, findDoctor, getDoctor, listDoctors, removeTimeOff, updateDoctor } from '../../services/hospital/doctor.service.js';
-import { freeSlots } from '../../services/hospital/slot.service.js';
+import { daySlots } from '../../services/hospital/slot.service.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { readDay } from '../../utils/readBody.js';
 
@@ -18,11 +18,12 @@ export const editDoctor = asyncHandler(async (req, res) => {
   res.status(200).json({ success: true, message: `${doctor.name} saved`, doctor });
 });
 
-/** GET /doctors/:doctorId/slots?day=2026-12-15 — the free times that day. */
+/** GET /doctors/:doctorId/slots?day=2026-12-15 — the free times that day, those taken, and why when none is free. */
 export const getSlots = asyncHandler(async (req, res) => {
   const day = readDay(req.query.day, 'The day');
   const doctor = await findDoctor(req.hospital.id, doctorId(req));
-  res.status(200).json({ success: true, day, slots: await freeSlots(doctor, day) });
+  const { free, taken, noneFree } = await daySlots(doctor, day);
+  res.status(200).json({ success: true, day, slots: free, taken, noneFree });
 });
 
 export const addDoctorTimeOff = asyncHandler(async (req, res) => {

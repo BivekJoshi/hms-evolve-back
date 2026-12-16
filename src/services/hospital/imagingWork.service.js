@@ -21,6 +21,8 @@ async function changeStudy(user, orderId, studyId, change) {
         orderedById: true,
         appointmentId: true,
         admissionId: true,
+        patientId: true,
+        orderedBy: { select: { role: true } },
         patient: { select: { name: true } },
         studies: { select: { id: true, name: true, takenAt: true, reports: { select: { version: true, findings: true, impression: true, readBy: true }, orderBy: { version: 'desc' }, take: 1 } } },
       },
@@ -40,7 +42,7 @@ async function changeStudy(user, orderId, studyId, change) {
     const isReady = status === 'DONE' && order.status !== 'DONE';
     return (isReady || isCorrected) && { order, text: `The radiology report of ${order.patient.name} ${isReady ? 'is ready' : 'was corrected'}` };
   });
-  if (news) await notify(user, { to: [news.order.orderedById], text: news.text, ...placeOf(news.order, 'IMAGING_ORDER') });
+  if (news) await notify(user, { to: [news.order.orderedById], text: news.text, ...placeOf(news.order, 'IMAGING') });
   return getImagingOrder(user, orderId);
 }
 

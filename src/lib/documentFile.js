@@ -6,7 +6,8 @@ import { ApiError } from '../utils/ApiError.js';
 
 /**
  * Uploaded files live outside any public folder: <UPLOAD_DIR>/<area>/<hospitalId>/<random>.<ext>.
- * They are only ever streamed back through an authenticated route (sendPrivateFile).
+ * They are only ever streamed back through an authenticated route (sendPrivateFile),
+ * except what is on a hospital's own web page (sendPublicFile).
  */
 
 // Identify a file by its first bytes, not by the name or the type the browser
@@ -63,6 +64,8 @@ export const staffPapers = fileStore('staff-papers');
 export const licenceFiles = fileStore('licences');
 export const logoFiles = fileStore('logos');
 export const patientPhotos = fileStore('patient-photos');
+export const coverFiles = fileStore('website-covers');
+export const siteFiles = fileStore('website-files');
 
 /**
  * Keep an uploaded file together with the row that tells of it: `write({ fileKey,
@@ -94,5 +97,15 @@ export const sendPrivateFile = (res, absolutePath, { mimeType, fileName }) =>
       'Content-Type': mimeType,
       'Content-Disposition': `inline; filename="${safeDownloadName(fileName)}"`,
       'Cache-Control': 'private, no-store',
+    },
+  });
+
+/** Stream a file that is on a public page. Its address changes with the file, so browsers may keep it for a day. */
+export const sendPublicFile = (res, absolutePath, { mimeType, fileName }) =>
+  res.sendFile(absolutePath, {
+    headers: {
+      'Content-Type': mimeType,
+      'Content-Disposition': fileName ? `inline; filename="${safeDownloadName(fileName)}"` : 'inline',
+      'Cache-Control': 'public, max-age=86400',
     },
   });

@@ -1,11 +1,12 @@
 import { changePassword, finishSignIn, signIn, signUp, updateProfile } from '../../services/auth/auth.service.js';
 import { requestPasswordReset, resetPassword } from '../../services/auth/passwordReset.service.js';
-import { endSession } from '../../services/auth/session.service.js';
+import { endSession, moveSession } from '../../services/auth/session.service.js';
 import { toSession } from '../../services/auth/user.service.js';
 import { writeSignIn } from '../../services/hospital/audit.service.js';
+import { ApiError } from '../../utils/ApiError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { readEmail } from '../../utils/readBody.js';
-import { clearSessionCookie, readSessionId, setSessionCookie } from '../../utils/token.js';
+import { clearSessionCookie, makeMoveTicket, readMoveTicket, readSessionId, setSessionCookie } from '../../utils/token.js';
 
 /** The browser that asks, for the list of devices on the account page. */
 const whereFrom = (req) => ({ ip: req.ip, device: req.get('user-agent') });
@@ -35,6 +36,23 @@ export const login = asyncHandler(async (req, res) => {
 
 /** POST /api/auth/login/code — `{ ticket, code }` */
 export const loginWithCode = asyncHandler(async (req, res) => letIn(res, await finishSignIn(req.body || {}, whereFrom(req))));
+
+/**
+ * POST /api/auth/move — a ticket that takes this sign-in to the person's own address:
+ * the hospital's, or for the platform's admins the main one.
+ */
+export const leaveForAddress = asyncHandler(async (req, res) => {
+  res.status(200).json({ success: true, ticket: makeMoveTicket(req.sessionId) });
+});
+
+/** POST /api/auth/arrive — `{ ticket }`, asked at that address. It works once. */
+export const arriveAtAddress = asyncHandler(async (req, res) => {
+  const sessionId = readMoveTicket(req.body?.ticket);
+  const session = sessionId && (await moveSession(sessionId, req.ip));
+  if (!session?.user.isActive) throw ApiError.badRequest('That took too long. Sign in again.', { code: 'SIGN_IN_AGAIN' });
+  setSessionCookie(res, session);
+  res.status(200).json({ success: true, ...toSession(session.user) });
+});
 
 /** POST /api/auth/logout — works with an expired session too. */
 export const logout = asyncHandler(async (req, res) => {

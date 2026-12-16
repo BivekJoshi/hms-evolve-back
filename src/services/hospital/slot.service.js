@@ -12,13 +12,16 @@ export const isOffNow = async (doctorId, now = new Date()) =>
   (await prisma.doctorTimeOff.count({ where: isAway(doctorId, now, now) })) > 0;
 
 /**
- * The doctor's free times that day: working hours cut into appointments, without
- * those that have passed, fall in time off, or are booked. `exceptId` ignores one
- * appointment, the one being moved. `doctor` comes from findDoctor().
+ * The doctor's times that day: working hours cut into appointments, without those
+ * that have passed. `free` can be booked; `taken` are booked, or fall in time off
+ * (`isAway`). With nothing free, `noneFree` says why, because each calls for
+ * something else: NO_HOURS (not working that day), OVER (the day's hours have
+ * passed), AWAY, or FULL. `exceptId` ignores one appointment, the one being moved.
+ * `doctor` comes from findDoctor().
  */
-export async function freeSlots(doctor, day, { exceptId } = {}) {
+export async function daySlots(doctor, day, { exceptId } = {}) {
   const now = new Date();
-  const slots = doctor.hours
+  const worked = doctor.hours
     .filter((hours) => hours.weekday === weekdayOf(day))
     .flatMap(({ start, end }) => {
       const times = [];
@@ -26,9 +29,9 @@ export async function freeSlots(doctor, day, { exceptId } = {}) {
         times.push({ startsAt: atMinute(day, minute), endsAt: atMinute(day, minute + doctor.slotMinutes) });
       }
       return times;
-    })
-    .filter((slot) => slot.startsAt > now);
-  if (!slots.length) return [];
+    });
+  const slots = worked.filter((slot) => slot.startsAt > now);
+  if (!slots.length) return { free: [], taken: [], noneFree: worked.length ? 'OVER' : 'NO_HOURS' };
 
   const window = [slots[0].startsAt, slots.at(-1).endsAt];
   const [timeOff, booked] = await Promise.all([
@@ -43,6 +46,18 @@ export async function freeSlots(doctor, day, { exceptId } = {}) {
       select: { startsAt: true, endsAt: true },
     }),
   ]);
-  const busy = [...timeOff, ...booked];
-  return slots.filter((slot) => !busy.some((taken) => overlaps(slot, taken)));
+
+  const free = [];
+  const taken = [];
+  for (const slot of slots) {
+    const fallsIn = (busy) => busy.some((item) => overlaps(slot, item));
+    const away = fallsIn(timeOff);
+    if (away || fallsIn(booked)) taken.push({ ...slot, isAway: away });
+    else free.push(slot);
+  }
+  const whyNone = taken.every((slot) => slot.isAway) ? 'AWAY' : 'FULL';
+  return { free, taken, noneFree: free.length ? null : whyNone };
 }
+
+/** Only the times that can be booked. */
+export const freeSlots = async (...args) => (await daySlots(...args)).free;

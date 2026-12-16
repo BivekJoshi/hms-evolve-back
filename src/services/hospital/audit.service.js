@@ -1,4 +1,4 @@
-import { keepsDetails, NOT_WRITTEN, ONE_ENTRY_MINUTES, OPENINGS, OTHER_WORDS, REPEATING } from '../../config/audit.js';
+import { keepsDetails, NOT_WRITTEN, ONE_ENTRY_MINUTES, OPENINGS, OTHER_WORDS, RECORD_OPENED, REPEATING } from '../../config/audit.js';
 import prisma from '../../lib/prisma.js';
 import { betweenDays, isDay, localDay } from '../../utils/localTime.js';
 import { paginate } from '../../utils/pagination.js';
@@ -15,7 +15,8 @@ async function write(entry) {
   try {
     if (REPEATING.includes(entry.text)) {
       const since = new Date(Date.now() - ONE_ENTRY_MINUTES * 60 * 1000);
-      if (await prisma.auditEntry.findFirst({ where: { userId: entry.userId, createdAt: { gt: since }, text: entry.text, address: entry.address }, select: { id: true } })) return;
+      const same = entry.text === RECORD_OPENED ? { patientId: entry.patientId } : { address: entry.address };
+      if (await prisma.auditEntry.findFirst({ where: { userId: entry.userId, createdAt: { gt: since }, text: entry.text, ...same }, select: { id: true } })) return;
     }
     await prisma.auditEntry.create({ data: entry });
   } catch (error) {

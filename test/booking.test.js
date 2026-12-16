@@ -95,6 +95,68 @@ test('doctors: free times follow the weekly hours on the hospital clock', async 
   assert.equal((await save([], 1)).status, 400);
 });
 
+test('doctors: a day shows the times that are taken, and says why none is free', async () => {
+  const { admin } = await newHospital();
+  const doctor = await newDoctor(admin, { start: '09:00', end: '09:45' });
+  const patient = await newPatient(admin);
+  const path = `/hospital/doctors/${doctor.id}`;
+  const day = (value = tomorrow) => admin.get(`${path}/slots?day=${value}`);
+  const book = (time) => admin.post('/hospital/appointments', { patientId: patient.id, doctorId: doctor.id, startsAt: at(time) });
+  const takenIn = ({ taken }) => taken.map(({ startsAt, isAway }) => [startsAt, isAway]);
+
+  const open = await day();
+  assert.deepEqual([open.taken, open.noneFree], [[], null]);
+  assert.equal((await day('2020-01-01')).noneFree, 'OVER');
+
+  const { appointment } = await book('09:15');
+  const { doctor: away } = await admin.post(`${path}/time-off`, { startsAt: at('09:30'), endsAt: at('12:00') });
+  const partly = await day();
+  assert.deepEqual(times(partly), [at('09:00')]);
+  assert.deepEqual(takenIn(partly), [[at('09:15'), false], [at('09:30'), true]]);
+  assert.equal(partly.noneFree, null);
+
+  await book('09:00');
+  assert.equal((await day()).noneFree, 'FULL');
+
+  // A cancelled booking gives its time back
+  await admin.post(`/hospital/appointments/${appointment.id}/cancel`, {});
+  assert.deepEqual(times(await day()), [at('09:15')]);
+
+  await admin.delete(`${path}/time-off/${away.timeOff[0].id}`);
+  await admin.post(`${path}/time-off`, { startsAt: at('00:00'), endsAt: at('23:00') });
+  const leave = await day();
+  assert.deepEqual([leave.slots, leave.noneFree], [[], 'AWAY']);
+
+  await admin.put(path, { hours: [] });
+  const none = await day();
+  assert.deepEqual([none.slots, none.taken, none.noneFree], [[], [], 'NO_HOURS']);
+});
+
+test('doctors: a change leaves the rest alone, and the desk reads the page but changes nothing', async () => {
+  const { admin } = await newHospital();
+  const { me: desk } = await newStaff(admin, 'RECEPTIONIST');
+  const doctor = await newDoctor(admin, { start: '09:00', end: '10:00', consultationFee: 500, name: 'Dr Rai' });
+  const { department } = await admin.post('/hospital/departments', { name: 'Skin' });
+  const path = `/hospital/doctors/${doctor.id}`;
+  const save = async (values) => admin.put(path, values);
+
+  // Two admins, each with their own change.
+  await Promise.all([save({ room: 'Room 4', phone: '9800000001' }), save({ departmentId: department.id, specialty: 'Skin' })]);
+  const { doctor: seen } = await desk.get(path);
+  assert.deepEqual([seen.room, seen.phone, seen.department.name, seen.specialty, seen.consultationFee, seen.hours.length], ['Room 4', '9800000001', 'Skin', 'Skin', 500, 7]);
+
+  assert.equal((await save({ hours: [{ weekday: 1, start: '08:00', end: '09:00' }] })).doctor.room, 'Room 4');
+  assert.equal((await save({ name: 'Dr Asha Rai' })).doctor.hours.length, 1);
+  assert.equal((await admin.get(`/hospital/staff?search=${doctor.email}`)).rows[0].name, 'Dr Asha Rai');
+  assert.equal((await save({ departmentId: '', room: '' })).doctor.department, null);
+  for (const wrong of [{ name: ' ' }, { consultationFee: '' }, { consultationFee: -1 }, { slotMinutes: '' }, { departmentId: 999999 }, { hours: null }]) {
+    assert.equal((await save({ ...wrong, specialty: 'Lost' })).status, 400, JSON.stringify(wrong));
+  }
+  assert.equal((await desk.get(path)).doctor.specialty, 'Skin', 'a refused change saves nothing');
+  assert.equal((await desk.put(path, { room: 'Mine' })).status, 403);
+  assert.equal((await desk.post(`${path}/time-off`, {})).status, 403);
+});
+
 test('patients: registering at several desks at once never repeats a number', async () => {
   const { admin } = await newHospital();
   const { me: desk } = await newStaff(admin, 'RECEPTIONIST');

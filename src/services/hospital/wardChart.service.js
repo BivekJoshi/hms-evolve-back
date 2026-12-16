@@ -1,10 +1,12 @@
 import { FluidKind, MedicineOutcome, NursingNoteKind } from '@prisma/client';
 import prisma from '../../lib/prisma.js';
+import { latestReadingFirst, readingsThatCount } from '../../lib/selects.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { nextDose } from '../../utils/doseTimes.js';
 import { localDay } from '../../utils/localTime.js';
 import { isId, readChoice, readId, readMoment, readText, readWholeNumber } from '../../utils/readBody.js';
 import { findAdmission } from './admissionView.service.js';
+import { planSelect, readPlan, toPlan } from './carePlan.service.js';
 import { lookUp } from './medicineSafety.service.js';
 import { assertAdmitted, lockStay } from './stayAccount.service.js';
 import { askWitness, listColleagues } from './witness.service.js';
@@ -72,12 +74,8 @@ export async function getChart(user, id) {
     }),
     prisma.fluidEntry.findMany({ where: { admissionId: id }, select: { ...entrySelect, kind: true, amountMl: true, measuredAt: true }, orderBy: [{ measuredAt: 'desc' }, { id: 'desc' }] }),
     prisma.nursingNote.findMany({ where: { admissionId: id }, select: { id: true, kind: true, text: true, createdAt: true, writtenBy: name }, orderBy: { id: 'desc' }, take: ENTRIES }),
-    prisma.carePlan.findMany({
-      where: { admissionId: id },
-      select: { id: true, problem: true, goal: true, actions: true, outcome: true, createdAt: true, endedAt: true, startedBy: name, endedBy: name },
-      orderBy: { id: 'desc' },
-    }),
-    prisma.vitalSigns.findFirst({ where: { admissionId: id }, select: { createdAt: true }, orderBy: { id: 'desc' } }),
+    prisma.carePlan.findMany({ where: { admissionId: id }, select: planSelect, orderBy: { id: 'desc' } }),
+    prisma.vitalSigns.findFirst({ where: { admissionId: id, ...readingsThatCount }, select: { createdAt: true }, orderBy: latestReadingFirst }),
   ]);
 
   const isHere = stay.status === 'ADMITTED';
@@ -110,7 +108,7 @@ export async function getChart(user, id) {
     fluidDays: addUpFluids(fluids),
     fluids: fluids.slice(0, ENTRIES).map(toEntry),
     notes: notes.map(({ writtenBy, ...note }) => ({ ...note, writtenBy: writtenBy.name })),
-    plans: plans.map(({ startedBy, endedBy, ...plan }) => ({ ...plan, startedBy: startedBy.name, endedBy: endedBy?.name ?? null })),
+    plans: plans.map(toPlan),
   };
 }
 
@@ -229,12 +227,11 @@ export function writeNursingNote(user, id, body) {
 }
 
 export function startCarePlan(user, id, body) {
-  const data = {
-    problem: readText(body, 'problem', 'The problem', { maxLength: 255, required: true }),
-    goal: readText(body, 'goal', 'The goal', { maxLength: 255 }),
-    actions: readText(body, 'actions', 'What to do', { maxLength: 1000, required: true }),
-  };
-  return writeEntry(user, id, 'carePlan', body, () => ({ ...data, startedById: user.id }));
+  const plan = readPlan(body);
+  return writeEntry(user, id, 'carePlan', body, async (tx) => {
+    const { patientId } = await tx.admission.findUnique({ where: { id }, select: { patientId: true } });
+    return { ...plan, patientId, startedById: user.id };
+  });
 }
 
 /** Close one row of this stay's chart, once. */

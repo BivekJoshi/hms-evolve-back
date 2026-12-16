@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
 
 const TICKET_SECONDS = 5 * 60;
+const MOVE_SECONDS = 60;
 
 function cookieOptions() {
   return {
@@ -43,12 +44,24 @@ const markOf = (account) => crypto.createHash('sha256').update(account.password)
 export const makeTicket = (account) =>
   jwt.sign({ purpose: 'two-step', uid: account.id, mark: markOf(account) }, env.auth.jwtSecret, { expiresIn: TICKET_SECONDS });
 
-/** `{ userId, isFor(account) }`, or null when it isn't a ticket or took too long. */
-export function readTicket(ticket) {
+/** What was signed for this purpose; null when it was for another, was changed, or took too long. */
+function readSigned(token, purpose) {
   try {
-    const { purpose, uid, mark } = jwt.verify(ticket, env.auth.jwtSecret);
-    return purpose === 'two-step' ? { userId: uid, isFor: (account) => markOf(account) === mark } : null;
+    const content = jwt.verify(token, env.auth.jwtSecret);
+    return content.purpose === purpose ? content : null;
   } catch {
     return null;
   }
 }
+
+/** `{ userId, isFor(account) }`, or null when it isn't a ticket or took too long. */
+export function readTicket(ticket) {
+  const content = readSigned(ticket, 'two-step');
+  return content && { userId: content.uid, isFor: (account) => markOf(account) === content.mark };
+}
+
+/** Takes a sign-in along to another address of ours, where the browser doesn't send its cookie (moveSession). */
+export const makeMoveTicket = (sessionId) => jwt.sign({ purpose: 'move', sid: sessionId }, env.auth.jwtSecret, { expiresIn: MOVE_SECONDS });
+
+/** The session a move ticket is for, or null. */
+export const readMoveTicket = (ticket) => readSigned(ticket, 'move')?.sid ?? null;

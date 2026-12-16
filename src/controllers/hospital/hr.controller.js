@@ -7,6 +7,7 @@ import * as notes from '../../services/hospital/personalNote.service.js';
 import * as payroll from '../../services/hospital/payroll.service.js';
 import * as roster from '../../services/hospital/roster.service.js';
 import * as papers from '../../services/hospital/staffPaper.service.js';
+import * as workDays from '../../services/hospital/workDay.service.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 
 /** The people who work here. */
@@ -102,6 +103,15 @@ export const correctAttendance = asyncHandler(async (req, res) => {
   ok(res, { message: 'Entry corrected', attendance: await attendance.getDay(req.hospital.id, { day }) });
 });
 
+// Work day reports
+
+export const getReports = asyncHandler(async (req, res) => ok(res, { reports: await workDays.getReports(req.hospital.id, req.query) }));
+
+export const getPersonReports = asyncHandler(async (req, res) => {
+  const { id } = await people.findPerson(req.hospital.id, idOf(req, 'staffId'));
+  ok(res, { reports: await workDays.getMonth(id, req.query) });
+});
+
 // Payroll
 
 const answerRun = (res, message, run, status = 200) => ok(res, { message, payroll: run }, status);
@@ -121,10 +131,27 @@ export const cancelPayment = asyncHandler(async (req, res) => answerRun(res, 'Pa
 
 export const getMine = asyncHandler(async (req, res) => ok(res, { work: await getMyWork(req.user) }));
 
+/** Only the clock: the top of every page shows it. */
+export const getClock = asyncHandler(async (req, res) => ok(res, { clock: await workDays.getClock(req.user) }));
+
 export const pressClock = asyncHandler(async (req, res) => {
-  const open = await attendance.pressClock(req.user, req.body || {});
-  ok(res, { message: open ? 'Welcome. Your time has started.' : 'Goodbye. Your time is saved.', work: await getMyWork(req.user) });
+  await attendance.pressClock(req.user, req.body || {});
+  const work = await getMyWork(req.user);
+  ok(res, { message: work.clock.hereSince ? 'Welcome. Your time has started.' : 'Goodbye. Your time is saved.', work });
 });
+
+export const pressBreak = asyncHandler(async (req, res) => {
+  await attendance.pressBreak(req.user, req.body || {});
+  const work = await getMyWork(req.user);
+  ok(res, { message: work.clock.breakSince ? 'Your break has started.' : 'Your break is over.', work });
+});
+
+export const putReport = asyncHandler(async (req, res) => {
+  await workDays.saveReport(req.user, req.body || {});
+  ok(res, { message: 'Report saved', work: await getMyWork(req.user) });
+});
+
+export const getMyReports = asyncHandler(async (req, res) => ok(res, { reports: await workDays.getMonth(req.user.id, req.query) }));
 
 export const askLeave = asyncHandler(async (req, res) => {
   await leave.askLeave(req.hospital.id, req.user.id, req.body || {});

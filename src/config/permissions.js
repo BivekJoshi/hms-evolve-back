@@ -12,6 +12,7 @@ const ROLE_PERMISSIONS = {
     'kyb:manage',
     'staff:manage',
     'letterhead:manage',
+    'website:manage', // the hospital's own web page: what it says, questions, testimonials, its address
     'audit:view', // who signed in, changed what, and opened whose record
     'hr:manage', // jobs, salaries, leave, roster and attendance
     'payroll:manage', // working out and paying salaries

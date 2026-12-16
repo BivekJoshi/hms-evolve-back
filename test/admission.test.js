@@ -368,5 +368,8 @@ test('the database has the last word', async () => {
   await assert.rejects(prisma.bedStay.updateMany({ where: { admissionId: stay.id }, data: { dailyPrice: 1 } }));
   await assert.rejects(prisma.admissionCharge.updateMany({ where: { admissionId: stay.id }, data: { quantity: 9 } }));
   await assert.rejects(prisma.admissionCharge.deleteMany({ where: { admissionId: stay.id } }));
-  await assert.rejects(prisma.vitalSigns.create({ data: { hospitalId: other.hospitalId, patientId: other.patientId, recordedById: other.doctorId, pulse: 80 } }));
+  // Readings can be taken outside a visit and a stay, but never belong to both.
+  const { appointment } = await desk.post('/hospital/appointments/walk-in', { patientId: stay.patient.id, doctorId: stay.doctor.id });
+  const readings = { hospitalId: other.hospitalId, patientId: other.patientId, recordedById: other.doctorId, pulse: 80 };
+  await assert.rejects(prisma.vitalSigns.create({ data: { ...readings, admissionId: stay.id, appointmentId: appointment.id } }), /vital_signs_belong/);
 });

@@ -4,8 +4,13 @@
  * is listed here: someone's medical record, or a paper of theirs.
  */
 
+/** The page of a patient reads each of its sections when it is looked at: together they are one opening. */
+export const RECORD_OPENED = 'Opened the record';
+const SECTIONS = ['timeline', 'readings', 'care-plans', 'notes', 'medicines', 'doses', 'lab-orders', 'imaging-orders', 'stays'];
+
 export const OPENINGS = {
-  'GET /records/:patientId': 'Opened the record',
+  'GET /records/:patientId': RECORD_OPENED,
+  ...Object.fromEntries(SECTIONS.map((section) => [`GET /records/:patientId/${section}`, RECORD_OPENED])),
   'GET /records/:patientId/papers/:paperId': 'Opened a paper',
   'GET /appointments/:appointmentId/visit': 'Opened a visit',
   'GET /admissions/:admissionId': 'Opened a stay',
@@ -26,11 +31,13 @@ export const OTHER_WORDS = {
   'POST /ward-board/handovers/:handoverId/take': 'Took over a ward',
 };
 
-/** Changes nobody needs to look up, and people's own notes. */
+/** Changes nobody needs to look up or that are kept elsewhere, and people's own notes and reports. */
 export const NOT_WRITTEN = [
   'POST /notifications/read',
   'POST /appointments/:appointmentId/check-medicines',
   'POST /admissions/:admissionId/check-medicines',
+  'POST /hr/me/break',
+  'PUT /hr/me/report',
   'POST /hr/me/notes',
   'PUT /hr/me/notes/:noteId',
   'DELETE /hr/me/notes/:noteId',
@@ -45,7 +52,10 @@ export const REPEATING = [...Object.values(OPENINGS), 'Draft saved'];
  * own details. Never for anything medical.
  */
 const KEPT = [
-  /^\/(staff|doctors|departments|services|tax-rules|insurers|wards|beds|hr|accounts|purchasing|licences|equipment|letterhead|limits)(\/|$)/,
+  /^\/hr(?!\/me\/clock$)(\/|$)/, // leaving may bring a report on the day, for the admins to read
+  // Testimonials and messages may tell of an illness, and go for good; pages keep their own versions
+  /^\/website(?!\/(testimonials|messages|pages|posts))(\/|$)/,
+  /^\/(staff|doctors|departments|services|tax-rules|insurers|wards|beds|accounts|purchasing|licences|equipment|letterhead|limits)(\/|$)/,
   /^\/(lab\/(tests|controls|outside-labs)|imaging\/studies|theatre\/rooms|pharmacy\/(medicines|stock|write-offs|controlled|safety))(\/|$)/,
   /^\/patients(\/:patientId)?$/,
 ];

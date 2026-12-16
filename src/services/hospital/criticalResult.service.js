@@ -19,13 +19,13 @@ const name = { select: { id: true, name: true, phone: true } };
 const select = {
   id: true, summary: true, status: true, createdAt: true, answeredAt: true, toldName: true, answer: true, orderId: true,
   doctor: name, answeredBy: { select: { name: true } },
-  order: { select: { id: true, appointmentId: true, admissionId: true } },
+  order: { select: { id: true, appointmentId: true, admissionId: true, patientId: true, orderedBy: { select: { role: true } } } },
   patient: { select: { ...patientSelect, admissions: { where: { status: 'ADMITTED' }, select: { stays: { where: { endedAt: null }, select: { wardName: true, bedName: true } } } } } },
 };
 
 function toCritical({ order, answeredBy, patient: { admissions, ...patient }, ...row }) {
   const [bed = null] = admissions[0]?.stays ?? [];
-  return { ...row, ...placeOf(order, 'LAB_ORDER'), answeredBy: answeredBy?.name ?? null, patient: toPatient(patient), bed };
+  return { ...row, ...placeOf(order, 'LAB'), answeredBy: answeredBy?.name ?? null, patient: toPatient(patient), bed };
 }
 
 const roleOf = (user) => {

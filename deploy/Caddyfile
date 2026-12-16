@@ -1,6 +1,21 @@
 # The web server in front of HMS Evolve: https, the pages, and /api to the app.
 # Replace hms.example.com with the site's address, as in CLIENT_URL.
+
+# Shared server: remove the "#" from the next five lines. Before a hospital's address
+# gets its certificate, the app is asked whether there is such a hospital.
+# {
+# 	on_demand_tls {
+# 		ask http://127.0.0.1:5000/api/site-domain
+# 	}
+# }
+
+# Shared server: write "hms.example.com, *.hms.example.com {" instead.
 hms.example.com {
+	# Shared server: remove the "#" from the next three lines.
+	# tls {
+	# 	on_demand
+	# }
+
 	# In a hospital without a public address, remove the "#" below. Every computer
 	# then has to trust this server once: see DEPLOY.md.
 	# tls internal

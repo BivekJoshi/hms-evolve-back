@@ -59,6 +59,12 @@ export const emailLimiter = [
   limiter({ limit: 50, keyGenerator: address }),
 ];
 
+/** Tickets that don't work, when a sign-in moves to the hospital's own address. */
+export const arriveLimiter = limiter({ limit: 100, skipSuccessfulRequests: true, keyGenerator: address });
+
+/** A hospital's web page with its pictures: many visitors may share one address. */
+export const siteLimiter = limiter({ windowMs: 60 * 1000, limit: 600, keyGenerator: address });
+
 /** The waiting-room screen: several screens behind one address, each asking every few seconds. */
 export const boardLimiter = limiter({ windowMs: 60 * 1000, limit: 240, keyGenerator: address });
 

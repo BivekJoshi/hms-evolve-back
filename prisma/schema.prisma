@@ -60,6 +60,9 @@ enum DocumentType {
 model Hospital {
   id              Int            @id @default(autoincrement())
   name            String         @db.VarChar(255)
+  /// In front of the site's own address: "star" in star.hms.example.com. Made from
+  /// the name at signup (utils/siteAddress.js); the admin may choose another.
+  slug            String         @unique @db.VarChar(40)
   phone           String?        @db.VarChar(50)
   status          HospitalStatus @default(PENDING_KYB)
   /// Controlled medicines may be given out here, with a witness and the register.
@@ -130,6 +133,8 @@ model Hospital {
   fluidEntries      FluidEntry[]
   nursingNotes      NursingNote[]
   carePlans         CarePlan[]
+  carePlanEntries   CarePlanEntry[]
+  patientNotes      PatientNote[]
   suppliers         Supplier[]
   purchaseOrders    PurchaseOrder[]
   deliveries        Delivery[]
@@ -174,12 +179,20 @@ model Hospital {
   medicinePairs     MedicinePair[]
   noteTemplates     NoteTemplate[]
   personalNotes     PersonalNote[]
+  workReports       WorkReport[]
   writeOffs         WriteOff[]
   leavingChecks     LeavingCheck[]
   reviews           Review[]
   staffPapers       StaffPaper[]
   licences          HospitalLicence[]
   wardHandovers     WardHandover[]
+  website           Website?
+  faqs              Faq[]
+  testimonials      Testimonial[]
+  sitePages         SitePage[]
+  sitePosts         SitePost[]
+  siteFiles         SiteFile[]
+  siteMessages      SiteMessage[]
 
   @@index([planId])
   @@map("hospitals")
@@ -297,6 +310,8 @@ model User {
   nursingNotes              NursingNote[]
   carePlansStarted          CarePlan[]          @relation("CarePlanStartedBy")
   carePlansEnded            CarePlan[]          @relation("CarePlanEndedBy")
+  carePlanEntries           CarePlanEntry[]
+  patientNotes              PatientNote[]
   purchasesMade             PurchaseOrder[]     @relation("PurchaseOrderedBy")
   purchasesClosed           PurchaseOrder[]     @relation("PurchaseClosedBy")
   deliveriesTaken           Delivery[]
@@ -380,6 +395,7 @@ model User {
   medicinePairs             MedicinePair[]
   noteTemplates             NoteTemplate[]
   personalNotes             PersonalNote[]
+  workReports               WorkReport[]
   doctorsElsewhereAdded     PatientDoctor[]     @relation("DoctorElsewhereAddedBy")
   doctorsElsewhereRemoved   PatientDoctor[]     @relation("DoctorElsewhereRemovedBy")
   writeOffsCreated          WriteOff[]          @relation("WriteOffCreatedBy")
@@ -397,6 +413,7 @@ model User {
   nursesGiven               PatientNurse[]      @relation("NurseGivenBy")
   wardsGiven                WardHandover[]      @relation("WardGivenBy")
   wardsTaken                WardHandover[]      @relation("WardTakenBy")
+  siteMessagesAnswered      SiteMessage[]
 
   @@index([hospitalId])
   @@map("users")
@@ -648,6 +665,11 @@ model Patient {
   phone              String?   @db.VarChar(50)
   dateOfBirth        DateTime? @map("date_of_birth") @db.Date
   address            String?   @db.VarChar(255)
+  email              String?   @db.VarChar(255)
+  /// Of their citizenship or national ID card: tells two people with one name apart.
+  nationalId         String?   @map("national_id") @db.VarChar(40)
+  /// "O+", "AB-"
+  bloodGroup         String?   @map("blood_group") @db.VarChar(3)
   /// Set while a death is on record (Death), so that nothing new is booked for them.
   diedAt             DateTime? @map("died_at")
   /// When someone last asked about allergies. Null = not asked yet, which is not
@@ -668,6 +690,8 @@ model Patient {
   bills             Bill[]
   consultations     Consultation[]
   vitalSigns        VitalSigns[]
+  carePlans         CarePlan[]
+  notes             PatientNote[]
   allergies         Allergy[]
   dispenses         Dispense[]
   labOrders         LabOrder[]
@@ -693,6 +717,7 @@ model Patient {
   controlledEntries ControlledEntry[]
 
   @@unique([hospitalId, patientNo])
+  @@unique([hospitalId, nationalId])
   @@index([hospitalId, phone])
   @@map("patients")
 }
@@ -1012,19 +1037,19 @@ model DepositEntry {
 
 /// One set of readings. A correction is a new set; the earlier one stays on record.
 model VitalSigns {
-  id            Int      @id @default(autoincrement())
-  hospitalId    Int      @map("hospital_id")
-  patientId     Int      @map("patient_id")
-  /// Taken at a visit, or during a hospital stay: one of the two.
-  appointmentId Int?     @map("appointment_id")
-  admissionId   Int?     @map("admission_id")
+  id            Int       @id @default(autoincrement())
+  hospitalId    Int       @map("hospital_id")
+  patientId     Int       @map("patient_id")
+  /// Taken at a visit or during a hospital stay; neither when taken in between.
+  appointmentId Int?      @map("appointment_id")
+  admissionId   Int?      @map("admission_id")
   /// mmHg
   systolic      Int?
   diastolic     Int?
   /// Beats a minute
   pulse         Int?
   /// °F
-  temperature   Decimal? @db.Decimal(4, 1)
+  temperature   Decimal?  @db.Decimal(4, 1)
   /// Oxygen saturation, %
   oxygen        Int?
   /// Breaths a minute
@@ -1032,19 +1057,29 @@ model VitalSigns {
   /// 0 (none) to 10
   pain          Int?
   /// kg
-  weight        Decimal? @db.Decimal(5, 1)
-  recordedById  Int      @map("recorded_by_id")
-  createdAt     DateTime @default(now()) @map("created_at")
+  weight        Decimal?  @db.Decimal(5, 1)
+  /// cm
+  height        Decimal?  @db.Decimal(4, 1)
+  recordedById  Int       @map("recorded_by_id")
+  /// When they were taken; a correction keeps the time of what it puts right.
+  createdAt     DateTime  @default(now()) @map("created_at")
+  /// The wrong readings these take the place of. Only readings without a
+  /// `correction` count; the others stay to be seen.
+  correctsId    Int?      @unique @map("corrects_id")
+  correctedAt   DateTime? @map("corrected_at")
+  correctReason String?   @map("correct_reason") @db.VarChar(255)
 
   hospital    Hospital     @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
   patient     Patient      @relation(fields: [patientId], references: [id], onDelete: Restrict)
   appointment Appointment? @relation(fields: [appointmentId], references: [id], onDelete: Restrict)
   admission   Admission?   @relation(fields: [admissionId], references: [id], onDelete: Restrict)
   recordedBy  User         @relation(fields: [recordedById], references: [id], onDelete: Restrict)
+  corrects    VitalSigns?  @relation("VitalsCorrection", fields: [correctsId], references: [id], onDelete: Restrict)
+  correction  VitalSigns?  @relation("VitalsCorrection")
 
   @@index([appointmentId])
   @@index([admissionId])
-  @@index([patientId])
+  @@index([patientId, createdAt])
   @@map("vital_signs")
 }
 
@@ -2252,10 +2287,14 @@ model NursingNote {
 model CarePlan {
   id          Int       @id @default(autoincrement())
   hospitalId  Int       @map("hospital_id")
-  admissionId Int       @map("admission_id")
+  patientId   Int       @map("patient_id")
+  /// The hospital stay it was started in, if it was.
+  admissionId Int?      @map("admission_id")
   problem     String    @db.VarChar(255)
   goal        String?   @db.VarChar(255)
   actions     String    @db.VarChar(1000)
+  /// The first day to look whether it helps. Later ones are in the reviews.
+  reviewOn    DateTime? @map("review_on") @db.Date
   requestKey  String    @map("request_key") @db.VarChar(64)
   startedById Int       @map("started_by_id")
   createdAt   DateTime  @default(now()) @map("created_at")
@@ -2263,13 +2302,88 @@ model CarePlan {
   endedById   Int?      @map("ended_by_id")
   outcome     String?   @db.VarChar(255)
 
-  hospital  Hospital  @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
-  admission Admission @relation(fields: [admissionId], references: [id], onDelete: Restrict)
-  startedBy User      @relation("CarePlanStartedBy", fields: [startedById], references: [id], onDelete: Restrict)
-  endedBy   User?     @relation("CarePlanEndedBy", fields: [endedById], references: [id], onDelete: Restrict)
+  hospital  Hospital   @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  patient   Patient    @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  admission Admission? @relation(fields: [admissionId], references: [id], onDelete: Restrict)
+  startedBy User       @relation("CarePlanStartedBy", fields: [startedById], references: [id], onDelete: Restrict)
+  endedBy   User?      @relation("CarePlanEndedBy", fields: [endedById], references: [id], onDelete: Restrict)
 
-  @@unique([admissionId, requestKey])
+  entries CarePlanEntry[]
+
+  @@unique([patientId, requestKey])
+  @@index([admissionId])
   @@map("care_plans")
+}
+
+enum CarePlanEntryKind {
+  REVIEW
+  /// Not followed for now, such as before an operation.
+  HOLD
+  RESUME
+}
+
+enum CarePlanProgress {
+  BETTER
+  SAME
+  WORSE
+}
+
+/// What became of a care plan while it runs. The last HOLD or RESUME says whether
+/// it is followed now.
+model CarePlanEntry {
+  id           Int               @id @default(autoincrement())
+  hospitalId   Int               @map("hospital_id")
+  carePlanId   Int               @map("care_plan_id")
+  kind         CarePlanEntryKind
+  /// Only for a review.
+  progress     CarePlanProgress?
+  /// What was found, or why it is on hold.
+  text         String?           @db.VarChar(1000)
+  nextReviewOn DateTime?         @map("next_review_on") @db.Date
+  writtenById  Int               @map("written_by_id")
+  createdAt    DateTime          @default(now()) @map("created_at")
+
+  hospital  Hospital @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  carePlan  CarePlan @relation(fields: [carePlanId], references: [id], onDelete: Restrict)
+  writtenBy User     @relation(fields: [writtenById], references: [id], onDelete: Restrict)
+
+  @@index([carePlanId])
+  @@map("care_plan_entries")
+}
+
+enum PatientNoteKind {
+  PHONE
+  RESULTS
+  FAMILY
+  PLAN
+  OTHER
+}
+
+/// Written about a patient outside a visit or a round: after a phone call, or when
+/// results came. Never changed; what is added later points at the note it is about.
+model PatientNote {
+  id          Int             @id @default(autoincrement())
+  hospitalId  Int             @map("hospital_id")
+  patientId   Int             @map("patient_id")
+  kind        PatientNoteKind @default(OTHER)
+  text        String          @db.Text
+  /// A nurse wrote it, so nurses read it as well. A doctor's is for doctors.
+  isNursing   Boolean         @map("is_nursing")
+  addsToId    Int?            @map("adds_to_id")
+  /// Made by the screen: the same note sent twice is written once.
+  requestKey  String          @map("request_key") @db.VarChar(64)
+  writtenById Int             @map("written_by_id")
+  createdAt   DateTime        @default(now()) @map("created_at")
+
+  hospital  Hospital      @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  patient   Patient       @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  addsTo    PatientNote?  @relation("PatientNoteAddition", fields: [addsToId], references: [id], onDelete: Restrict)
+  additions PatientNote[] @relation("PatientNoteAddition")
+  writtenBy User          @relation(fields: [writtenById], references: [id], onDelete: Restrict)
+
+  @@unique([patientId, requestKey])
+  @@index([addsToId])
+  @@map("patient_notes")
 }
 
 // -----------------------------------------------------------------------------
@@ -3012,6 +3126,8 @@ model Attendance {
   cameAt        DateTime  @map("came_at")
   /// Null while here, and when they forgot to press the button.
   leftAt        DateTime? @map("left_at")
+  /// Breaks an admin wrote down. Those people pressed themselves are in `breaks`.
+  breakMinutes  Int       @default(0) @map("break_minutes")
   note          String?   @db.VarChar(255)
   enteredById   Int       @map("entered_by_id")
   createdAt     DateTime  @default(now()) @map("created_at")
@@ -3019,14 +3135,58 @@ model Attendance {
   cancelledById Int?      @map("cancelled_by_id")
   cancelReason  String?   @map("cancel_reason") @db.VarChar(255)
 
-  hospital    Hospital @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
-  user        User     @relation("AttendanceOf", fields: [userId], references: [id], onDelete: Cascade)
-  enteredBy   User     @relation("AttendanceEnteredBy", fields: [enteredById], references: [id], onDelete: Restrict)
-  cancelledBy User?    @relation("AttendanceCancelledBy", fields: [cancelledById], references: [id], onDelete: Restrict)
+  hospital    Hospital          @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  user        User              @relation("AttendanceOf", fields: [userId], references: [id], onDelete: Cascade)
+  enteredBy   User              @relation("AttendanceEnteredBy", fields: [enteredById], references: [id], onDelete: Restrict)
+  cancelledBy User?             @relation("AttendanceCancelledBy", fields: [cancelledById], references: [id], onDelete: Restrict)
+  breaks      AttendanceBreak[]
 
   @@index([userId, cameAt])
   @@index([hospitalId, cameAt])
   @@map("attendance")
+}
+
+/// A break while at work. Leaving ends it as well.
+model AttendanceBreak {
+  id           Int       @id @default(autoincrement())
+  attendanceId Int       @map("attendance_id")
+  startedAt    DateTime  @map("started_at")
+  /// Null while on it.
+  endedAt      DateTime? @map("ended_at")
+
+  attendance Attendance @relation(fields: [attendanceId], references: [id], onDelete: Restrict)
+
+  @@index([attendanceId])
+  @@map("attendance_breaks")
+}
+
+enum WorkDayRating {
+  SMOOTH
+  OK
+  DIFFICULT
+}
+
+/// What someone says about a day's work when they leave: one for each person and day. An
+/// empty one is not kept. A night belongs to the day they came.
+model WorkReport {
+  id         Int            @id @default(autoincrement())
+  hospitalId Int            @map("hospital_id")
+  userId     Int            @map("user_id")
+  day        DateTime       @db.Date
+  text       String?        @db.VarChar(4000)
+  /// What holds them up. The admin sees these first.
+  blocker    String?        @db.VarChar(500)
+  rating     WorkDayRating?
+  createdAt  DateTime       @default(now()) @map("created_at")
+  /// Set when it was changed after it was first written.
+  editedAt   DateTime?      @map("edited_at")
+
+  hospital Hospital @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([userId, day])
+  @@index([hospitalId, day])
+  @@map("work_reports")
 }
 
 model LeaveType {
@@ -4233,4 +4393,213 @@ model PatientInsurance {
   @@index([patientId])
   @@index([insurerId])
   @@map("patient_insurances")
+}
+
+// ---------------------------------------------------------------------------
+// A hospital's own web page, at its own address. What its admin writes for it.
+// ---------------------------------------------------------------------------
+
+/// The ready-made designs of the front page. Each shows the same things in its own
+/// way; what they look like is the frontend's (components/site/designs).
+enum SiteDesign {
+  BOARD
+  JOURNAL
+  NIGHT
+  GARDEN
+}
+
+/// Light or dark until a person chooses for themselves. SYSTEM: as their device.
+enum ThemeMode {
+  LIGHT
+  DARK
+  SYSTEM
+}
+
+/// Made when the admin first saves something. Until it is published, the address
+/// shows only the hospital's name and the way to sign in. Name, address, phone and
+/// logo come from the hospital itself.
+model Website {
+  hospitalId      Int        @id @map("hospital_id")
+  isPublished     Boolean    @default(false) @map("is_published")
+  design          SiteDesign @default(BOARD)
+  /// The hospital's two colours, as "#0B5D4B", and light or dark: on its page, where
+  /// its staff sign in, and where they work.
+  color           String     @default("#0B5D4B") @db.VarChar(7)
+  accent          String     @default("#D9930D") @db.VarChar(7)
+  themeMode       ThemeMode  @default(LIGHT) @map("theme_mode")
+  headline        String?    @db.VarChar(120)
+  intro           String?    @db.VarChar(400)
+  about           String?    @db.Text
+  openingHours    String?    @map("opening_hours") @db.VarChar(255)
+  emergencyPhone  String?    @map("emergency_phone") @db.VarChar(50)
+  email           String?    @db.VarChar(255)
+  showDepartments Boolean    @default(true) @map("show_departments")
+  showDoctors     Boolean    @default(true) @map("show_doctors")
+  /// The large picture, a PNG or JPEG. `coverAt` is when it was put there.
+  coverKey        String?    @map("cover_key") @db.VarChar(255)
+  coverType       String?    @map("cover_type") @db.VarChar(50)
+  coverAt         DateTime?  @map("cover_at")
+  /// For search engines: the line under the name, and whether they may list the page.
+  searchText      String?    @map("search_text") @db.VarChar(160)
+  isListed        Boolean    @default(true) @map("is_listed")
+  /// Whether the page has a form to write to the hospital (SiteMessage).
+  takesMessages   Boolean    @default(false) @map("takes_messages")
+  /// The links at the top and at the foot, `[{ label, to }]` (utils/siteLinks.js).
+  /// Null: those of the parts and pages there are.
+  headerMenu      Json?      @map("header_menu")
+  footerMenu      Json?      @map("footer_menu")
+  /// `{ facebook: "https://…" }`
+  socialLinks     Json       @default("{}") @map("social_links")
+  createdAt       DateTime   @default(now()) @map("created_at")
+  updatedAt       DateTime   @default(now()) @updatedAt @map("updated_at")
+
+  hospital Hospital @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+
+  @@map("websites")
+}
+
+/// A page the hospital writes itself, put together from sections (utils/siteSections.js).
+/// What is written here is a draft; visitors see `live`, its copy from when it was last
+/// published. The page with the address "home" has no address of its own: its sections
+/// stand on the front page.
+model SitePage {
+  id          Int       @id @default(autoincrement())
+  hospitalId  Int       @map("hospital_id")
+  slug        String    @db.VarChar(80)
+  title       String    @db.VarChar(150)
+  summary     String?   @db.VarChar(300)
+  sections    Json      @default("[]")
+  /// `{ title, summary, sections }`, or null while nobody can see it.
+  live        Json?
+  publishedAt DateTime? @map("published_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  hospital Hospital          @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  versions SitePageVersion[]
+
+  @@unique([hospitalId, slug])
+  @@map("site_pages")
+}
+
+/// What a page said each time it was published, to look back or go back to.
+model SitePageVersion {
+  id        Int      @id @default(autoincrement())
+  pageId    Int      @map("page_id")
+  /// `{ title, summary, sections }`
+  content   Json
+  createdAt DateTime @default(now()) @map("created_at")
+
+  page SitePage @relation(fields: [pageId], references: [id], onDelete: Cascade)
+
+  @@index([pageId, id])
+  @@map("site_page_versions")
+}
+
+enum PostKind {
+  NEWS
+  HEALTH
+  NOTICE
+}
+
+/// News, advice or a notice on the hospital's web page. Visitors see it from
+/// `publishedAt` on, which may be still to come; null is a draft.
+model SitePost {
+  id          Int       @id @default(autoincrement())
+  hospitalId  Int       @map("hospital_id")
+  kind        PostKind
+  slug        String    @db.VarChar(80)
+  title       String    @db.VarChar(150)
+  summary     String?   @db.VarChar(300)
+  body        String    @db.Text
+  pictureId   Int?      @map("picture_id")
+  publishedAt DateTime? @map("published_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  hospital Hospital  @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  picture  SiteFile? @relation(fields: [pictureId], references: [id], onDelete: Restrict)
+
+  @@unique([hospitalId, slug])
+  @@index([hospitalId, publishedAt])
+  @@map("site_posts")
+}
+
+/// A picture, or a PDF to download, for the hospital's web page. Anyone with its
+/// address can open it: the address is the random name of the file.
+model SiteFile {
+  id         Int      @id @default(autoincrement())
+  hospitalId Int      @map("hospital_id")
+  name       String   @db.VarChar(150)
+  /// What is on the picture, for people who can't see it.
+  alt        String?  @db.VarChar(200)
+  fileKey    String   @unique @map("file_key") @db.VarChar(255)
+  mimeType   String   @map("mime_type") @db.VarChar(50)
+  fileSize   Int      @map("file_size")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  hospital Hospital   @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  posts    SitePost[]
+
+  @@index([hospitalId, id])
+  @@map("site_files")
+}
+
+/// Written to the hospital by a visitor of its web page. Deleted for good when the
+/// admin deletes it.
+model SiteMessage {
+  id           Int       @id @default(autoincrement())
+  hospitalId   Int       @map("hospital_id")
+  name         String    @db.VarChar(120)
+  phone        String    @db.VarChar(50)
+  email        String?   @db.VarChar(255)
+  text         String    @db.VarChar(2000)
+  createdAt    DateTime  @default(now()) @map("created_at")
+  answeredAt   DateTime? @map("answered_at")
+  answeredById Int?      @map("answered_by_id")
+
+  hospital   Hospital @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  answeredBy User?    @relation(fields: [answeredById], references: [id], onDelete: Restrict)
+
+  @@index([hospitalId, answeredAt])
+  @@map("site_messages")
+}
+
+/// A question patients often ask. Deleted for good when the admin deletes it.
+model Faq {
+  id         Int      @id @default(autoincrement())
+  hospitalId Int      @map("hospital_id")
+  question   String   @db.VarChar(255)
+  answer     String   @db.Text
+  /// Lowest first.
+  position   Int
+  isActive   Boolean  @default(true) @map("is_active")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at")
+
+  hospital Hospital @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+
+  @@index([hospitalId, position])
+  @@map("faqs")
+}
+
+/// What someone said about the hospital, shown with their permission. Deleted for
+/// good when they take it back.
+model Testimonial {
+  id         Int      @id @default(autoincrement())
+  hospitalId Int      @map("hospital_id")
+  name       String   @db.VarChar(120)
+  /// Who they are: "Patient, Butwal".
+  detail     String?  @db.VarChar(120)
+  text       String   @db.VarChar(1000)
+  /// Lowest first.
+  position   Int
+  isActive   Boolean  @default(true) @map("is_active")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at")
+
+  hospital Hospital @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+
+  @@index([hospitalId, position])
+  @@map("testimonials")
 }

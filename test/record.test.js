@@ -176,6 +176,116 @@ test('a referral opens the record to the other doctor, is booked by the desk, an
   assert.equal((await doctor.me.post(`${path}/referrals/${letter.id}/answer`, { answer: 'REPLY', reply: 'Normal' })).status, 200);
 });
 
+test('searching for a patient number puts that patient before everyone with it in their phone number', async () => {
+  const { patient } = await seen();
+  const number = String(patient.patientNo);
+  const others = [];
+  for (let i = 0; i < 3; i += 1) others.push((await newPatient(desk, { phone: `98${number}00${i}` })).id);
+  const search = (params, who = desk) => who.get(`/hospital/records?search=${number}&${params}`);
+
+  assert.equal((await search('pageSize=2')).rows[0].id, patient.id);
+  const { total } = await search('pageSize=2');
+  const ids = [];
+  for (let page = 1; page <= Math.ceil(total / 2); page += 1) ids.push(...(await search(`pageSize=2&page=${page}`)).rows.map((row) => row.id));
+  assert.equal(new Set(ids).size, total, 'nobody twice or left out across the pages');
+  assert.deepEqual(others.filter((id) => !ids.includes(id)), []);
+  assert.equal((await search('pageSize=2', colleague.me)).rows.some((row) => row.id === patient.id), false, 'still only their own patients');
+});
+
+test('the list is narrowed by who the patient is, and by when, where and by whom they were last seen', async () => {
+  const setup = await newHospital();
+  const { me: front } = await newStaff(setup.admin, 'RECEPTIONIST');
+  const { department: heart } = await setup.admin.post('/hospital/departments', { name: 'Cardiology' });
+  const { department: bones } = await setup.admin.post('/hospital/departments', { name: 'Orthopaedics' });
+  const hours = [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({ weekday, start: '09:00', end: '11:00' }));
+  const inDepartment = async (department) => {
+    const one = await newDoctor(setup.admin);
+    await setup.admin.put(`/hospital/doctors/${one.id}`, { slotMinutes: 15, consultationFee: 0, hours, departmentId: department.id });
+    return one;
+  };
+  const cardiologist = await inDepartment(heart);
+  const surgeon = await inDepartment(bones);
+  const sister = await newStaff(setup.admin, 'NURSE');
+  const visit = async (patient, by, daysAgo = 0, reason) => {
+    const { appointment } = await front.post('/hospital/appointments/walk-in', { patientId: patient.id, doctorId: by.id, reason });
+    const startsAt = new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000);
+    await prisma.appointment.update({ where: { id: appointment.id }, data: { status: 'COMPLETED', startsAt, endsAt: new Date(startsAt.getTime() + 60_000), tokenNo: null, tokenDay: null } });
+    return appointment;
+  };
+  const birthday = (years, days = 0) => `${Number(localDay().slice(0, 4)) - years}${dayFrom(days).slice(4)}`;
+
+  const asha = await newPatient(front, { name: 'Asha', gender: 'FEMALE', dateOfBirth: birthday(40), address: 'Butwal 4' });
+  const bir = await newPatient(front, { name: 'Bir', gender: 'MALE', dateOfBirth: '1950-01-01', address: 'Tansen' });
+  await newPatient(front, { name: 'Chini', gender: 'FEMALE' });
+  const visited = await visit(asha, cardiologist, 400, 'Chest pain');
+  await visit(asha, surgeon, 10, 'Sore knee');
+  await visit(bir, cardiologist, 400, 'Short of breath');
+
+  const names = async (params, who = front) => (await who.get(`/hospital/records?${params}`)).rows.map((row) => row.name);
+  assert.deepEqual(await names(''), ['Chini', 'Bir', 'Asha']);
+  assert.deepEqual(await names('gender=FEMALE'), ['Chini', 'Asha']);
+  assert.deepEqual(await names('gender=FEMALE&gender=MALE'), ['Chini', 'Bir', 'Asha'], 'nonsense is left out');
+  assert.deepEqual(await names('address=butwal'), ['Asha']);
+
+  // 40 today: in "from 40" and "to 40", and not yet 41. Without a date of birth, in neither.
+  assert.deepEqual(await names('ageFrom=40'), ['Bir', 'Asha']);
+  assert.deepEqual(await names('ageTo=40'), ['Asha']);
+  assert.deepEqual(await names('ageTo=39'), []);
+  assert.deepEqual(await names('ageFrom=41&ageTo=200'), ['Bir']);
+
+  // The last time counts, not any time.
+  assert.deepEqual(await names(`departmentId=${heart.id}`), ['Bir']);
+  assert.deepEqual(await names(`departmentId=${bones.id}`), ['Asha']);
+  assert.deepEqual(await names(`doctorId=${surgeon.id}`), ['Asha']);
+  assert.deepEqual(await names(`seenFrom=${dayFrom(-30)}`), ['Asha']);
+  assert.deepEqual(await names(`seenTo=${dayFrom(-365)}`), ['Bir']);
+  assert.deepEqual(await names(`seenFrom=${dayFrom(-500)}`), ['Asha', 'Bir'], 'the latest first');
+  assert.deepEqual(await names(`seenFrom=${dayFrom(-500)}&pageSize=1&page=2`), ['Bir']);
+  assert.deepEqual(await names(`seenFrom=${dayFrom(-500)}&address=nowhere`), []);
+  assert.deepEqual(await names('seen=NEVER'), ['Chini']);
+  const [row] = (await front.get('/hospital/records?search=asha')).rows;
+  assert.deepEqual([row.lastSeen.department, row.lastSeen.isHere, localDay(new Date(row.lastSeen.at))], ['Orthopaedics', false, dayFrom(-10)]);
+
+  // Anyone finds the reason for a visit. An illness finds patients for their doctors only.
+  await cardiologist.me.post(`/hospital/records/${asha.id}/problems`, { name: 'High blood pressure', code: 'I10' });
+  await prisma.consultation.create({ data: { hospitalId: setup.hospitalId, patientId: asha.id, appointmentId: visited.id, doctorId: cardiologist.id, diagnosis: 'Angina', finishedAt: new Date() } });
+  assert.deepEqual(await names('problem=knee'), ['Asha']);
+  assert.deepEqual(await names('problem=knee', sister.me), ['Asha']);
+  for (const illness of ['blood pressure', 'i10', 'angina']) {
+    assert.deepEqual(await names(`problem=${illness}`, cardiologist.me), ['Asha'], illness);
+    for (const person of [setup.admin, front, sister.me]) assert.deepEqual(await names(`problem=${illness}`, person), [], illness);
+  }
+  assert.deepEqual(await names('', surgeon.me), ['Asha'], 'still only their own patients');
+  assert.deepEqual(await names(`departmentId=${heart.id}`, surgeon.me), []);
+
+  // In a bed now is the last time, whatever came before.
+  const { wards } = await setup.admin.post('/hospital/wards', { name: 'Ward F', dailyPrice: 0, bedCount: 1 });
+  const { admission } = await front.post('/hospital/admissions', { patientId: bir.id, doctorId: surgeon.id, bedId: wards[0].beds[0].id });
+  assert.deepEqual(await names('standing=IN_BED'), ['Bir']);
+  assert.deepEqual(await names(`departmentId=${bones.id}`), ['Bir', 'Asha']);
+  assert.equal((await front.get('/hospital/records?search=bir')).rows[0].lastSeen.isHere, true);
+  // Once home, nurses no longer see the stay, so not that it was the last time either.
+  await prisma.admission.update({ where: { id: admission.id }, data: { status: 'DISCHARGED', dischargedAt: new Date() } });
+  assert.deepEqual(await names(`departmentId=${bones.id}`), ['Bir', 'Asha']);
+  assert.deepEqual(await names(`departmentId=${bones.id}`, sister.me), ['Asha']);
+
+  // Insurance is the desk's, and counts only while it is valid.
+  const { insurer } = await setup.admin.post('/hospital/insurers', { name: 'Health Board', kind: 'GOVERNMENT', claimedBy: 'PATIENT' });
+  const card = { hospitalId: setup.hospitalId, insurerId: insurer.id, memberNo: '1', addedById: setup.adminId };
+  await prisma.patientInsurance.create({ data: { ...card, patientId: asha.id } });
+  await prisma.patientInsurance.create({ data: { ...card, patientId: bir.id, validUntil: new Date('2020-01-01') } });
+  assert.deepEqual(await names('insurance=ANY'), ['Asha']);
+  assert.deepEqual(await names(`insurance=${insurer.id}`), ['Asha']);
+  assert.deepEqual(await names('insurance=NONE'), ['Chini', 'Bir']);
+  assert.deepEqual((await names('insurance=ANY', sister.me)).sort(), ['Asha', 'Bir'], 'left out for a nurse');
+
+  const choices = await front.get('/hospital/records/filters');
+  assert.deepEqual(choices.departments.map((department) => department.name), ['Cardiology', 'Orthopaedics']);
+  assert.equal(choices.doctors.length, 2);
+  assert.deepEqual(choices.insurers.map((one) => one.name), ['Health Board']);
+  assert.deepEqual((await sister.me.get('/hospital/records/filters')).insurers, []);
+});
+
 test('a death cancels what was still to come, and a mistake can be taken back', async () => {
   const { patient, path } = await seen();
   const booked = (await desk.post('/hospital/appointments', { patientId: patient.id, doctorId: colleague.id, startsAt: at('10:00') })).appointment;

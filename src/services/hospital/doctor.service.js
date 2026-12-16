@@ -6,7 +6,7 @@ import { isId, readId, readMoment, readPrice, readText, readWholeNumber } from '
 
 /**
  * Doctors: the active accounts with the DOCTOR role, what patients are told
- * about them, and when they see patients. The account itself is staff.service.js.
+ * about them, and when they see patients. Role, password and access are staff.service.js.
  */
 
 const MAX_HOURS_PER_WEEK = 28; // four stretches a day
@@ -33,23 +33,26 @@ export async function listDoctors(hospitalId, query) {
   return doctors.map(toDoctor);
 }
 
-export async function findDoctor(hospitalId, doctorId) {
-  const doctor = await prisma.user.findFirst({ where: { id: doctorId, ...isDoctorOf(hospitalId) }, select: doctorSelect });
+export async function findDoctor(hospitalId, doctorId, select = doctorSelect) {
+  const doctor = await prisma.user.findFirst({ where: { id: doctorId, ...isDoctorOf(hospitalId) }, select });
   if (!doctor) throw ApiError.notFound('Doctor not found');
   return toDoctor(doctor);
 }
 
-/** A doctor with the time off that isn't over yet. */
+/** Which kind of leave it is stays between the person and the admin: the desk sees only that they are away. */
+const toTimeOff = ({ leaveId, reason, ...timeOff }) => ({ ...timeOff, isLeave: leaveId !== null, reason: leaveId === null ? reason : null });
+
+/** A doctor's own page: how to reach them too, and the time off that isn't over yet. */
 export async function getDoctor(hospitalId, doctorId) {
   const [doctor, timeOff] = await Promise.all([
-    findDoctor(hospitalId, doctorId),
+    findDoctor(hospitalId, doctorId, { ...doctorSelect, phone: true }),
     prisma.doctorTimeOff.findMany({
       where: { doctorId, endsAt: { gt: new Date() } },
-      select: { id: true, startsAt: true, endsAt: true, reason: true },
+      select: { id: true, startsAt: true, endsAt: true, reason: true, leaveId: true },
       orderBy: { startsAt: 'asc' },
     }),
   ]);
-  return { ...doctor, timeOff };
+  return { ...doctor, timeOff: timeOff.map(toTimeOff) };
 }
 
 /** `[{ weekday, start: "09:00", end: "13:00" }]` as rows, refusing stretches that overlap. */
@@ -71,29 +74,46 @@ function readHours(raw) {
   return hours;
 }
 
-/** Save the profile and the whole week together. Appointments already booked stay as they are. */
+/** Null for none. One that was turned off stays allowed, for a doctor already in it. */
+async function readDepartment(hospitalId, raw) {
+  if (!raw) return null;
+  const id = readId(raw, 'Choose a department');
+  if (!(await prisma.department.findFirst({ where: { id, hospitalId }, select: { id: true } }))) throw ApiError.badRequest('Choose a department');
+  return id;
+}
+
+/**
+ * Fields left out stay as they are, so that two people changing different things
+ * don't undo each other. The weekly hours are always the whole week. Appointments
+ * already booked stay as they are.
+ */
 export async function updateDoctor(hospitalId, doctorId, body) {
   await findDoctor(hospitalId, doctorId);
+  const has = (field) => body[field] !== undefined;
 
-  const departmentId = body.departmentId ? readId(body.departmentId, 'Choose a department') : null;
-  if (departmentId && !(await prisma.department.findFirst({ where: { id: departmentId, hospitalId }, select: { id: true } }))) {
-    throw ApiError.badRequest('Choose a department');
-  }
-  const profile = {
-    departmentId,
-    specialty: readText(body, 'specialty', 'Specialty', { maxLength: 120 }),
-    qualification: readText(body, 'qualification', 'Qualification', { maxLength: 200 }),
-    registrationNo: readText(body, 'registrationNo', 'Council registration number', { maxLength: 60 }),
-    room: readText(body, 'room', 'Room', { maxLength: 40 }),
-    slotMinutes: readWholeNumber(body.slotMinutes, 'Minutes per appointment', { min: 5, max: 240 }),
-    consultationFee: readPrice(body.consultationFee ?? 0, 'Consultation fee'),
+  const account = {
+    ...(has('name') && { name: readText(body, 'name', 'Full name', { maxLength: 255, required: true }) }),
+    ...(has('phone') && { phone: readText(body, 'phone', 'Phone number', { maxLength: 50 }) }),
   };
-  const hours = readHours(body.hours);
+  const profile = {
+    ...(has('departmentId') && { departmentId: await readDepartment(hospitalId, body.departmentId) }),
+    ...(has('specialty') && { specialty: readText(body, 'specialty', 'Specialty', { maxLength: 120 }) }),
+    ...(has('qualification') && { qualification: readText(body, 'qualification', 'Qualification', { maxLength: 200 }) }),
+    ...(has('registrationNo') && { registrationNo: readText(body, 'registrationNo', 'Council registration number', { maxLength: 60 }) }),
+    ...(has('room') && { room: readText(body, 'room', 'Room', { maxLength: 40 }) }),
+    ...(has('slotMinutes') && { slotMinutes: readWholeNumber(body.slotMinutes, 'Minutes per appointment', { min: 5, max: 240 }) }),
+    ...(has('consultationFee') && { consultationFee: readPrice(body.consultationFee, 'Consultation fee') }),
+  };
+  const hours = has('hours') ? readHours(body.hours) : null;
 
   await prisma.$transaction([
-    prisma.doctorProfile.update({ where: { userId: doctorId }, data: profile }),
-    prisma.doctorHours.deleteMany({ where: { doctorId } }),
-    prisma.doctorHours.createMany({ data: hours.map((row) => ({ ...row, doctorId })) }),
+    prisma.user.update({ where: { id: doctorId }, data: { ...account, doctorProfile: { update: profile } } }),
+    ...(hours
+      ? [
+          prisma.doctorHours.deleteMany({ where: { doctorId } }),
+          prisma.doctorHours.createMany({ data: hours.map((row) => ({ ...row, doctorId })) }),
+        ]
+      : []),
   ]);
   return getDoctor(hospitalId, doctorId);
 }
@@ -120,7 +140,9 @@ export async function addTimeOff(hospitalId, doctorId, body) {
 
 export async function removeTimeOff(hospitalId, doctorId, timeOffId) {
   await findDoctor(hospitalId, doctorId);
-  const { count } = await prisma.doctorTimeOff.deleteMany({ where: { id: timeOffId, doctorId } });
+  const timeOff = await prisma.doctorTimeOff.findFirst({ where: { id: timeOffId, doctorId }, select: { leaveId: true } });
+  if (timeOff?.leaveId) throw ApiError.conflict('This is approved leave. Cancel the leave instead, and the calendar follows.', { code: 'IS_LEAVE' });
+  const { count } = await prisma.doctorTimeOff.deleteMany({ where: { id: timeOffId, doctorId, leaveId: null } });
   if (!count) throw ApiError.notFound('Time off not found');
   return getDoctor(hospitalId, doctorId);
 }

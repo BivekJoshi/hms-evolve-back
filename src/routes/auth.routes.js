@@ -1,8 +1,10 @@
 import { Router } from 'express';
 import {
+  arriveAtAddress,
   changeMyPassword,
   checkAuth,
   forgotPassword,
+  leaveForAddress,
   login,
   loginWithCode,
   logout,
@@ -12,13 +14,15 @@ import {
 } from '../controllers/auth/auth.controller.js';
 import { beginTwoStep, dropTwoStep, finishTwoStep, getSecurity, newCodes, signOutDevice, signOutOthers } from '../controllers/auth/security.controller.js';
 import { requireAuth } from '../middleware/auth.js';
-import { codeLimiter, emailLimiter, loginLimiter, ownAccountLimiter, publicFormLimiter } from '../middleware/rateLimit.js';
+import { arriveLimiter, codeLimiter, emailLimiter, loginLimiter, ownAccountLimiter, publicFormLimiter } from '../middleware/rateLimit.js';
 
 const router = Router();
 
 router.post('/signup', publicFormLimiter, signup);
 router.post('/login', loginLimiter, login);
 router.post('/login/code', codeLimiter, loginWithCode);
+router.post('/move', requireAuth, leaveForAddress);
+router.post('/arrive', arriveLimiter, arriveAtAddress);
 router.post('/logout', logout);
 router.post('/forgot-password', emailLimiter, forgotPassword);
 router.post('/reset-password', publicFormLimiter, resetMyPassword);

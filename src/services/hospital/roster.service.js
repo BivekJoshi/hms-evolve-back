@@ -12,8 +12,8 @@ const WEEK = 7;
 const MAX_AT_ONCE = 500;
 
 const shiftSelect = { id: true, userId: true, startsAt: true, endsAt: true, note: true, ward: { select: { id: true, name: true } } };
-const peopleSelect = { id: true, name: true, role: true, employment: { select: { jobTitle: true } } };
-const toPerson = ({ employment, ...person }) => ({ ...person, jobTitle: employment?.jobTitle ?? null });
+export const peopleSelect = { id: true, name: true, role: true, employment: { select: { jobTitle: true } } };
+export const toPerson = ({ employment, ...person }) => ({ ...person, jobTitle: employment?.jobTitle ?? null });
 
 export const readShifts = (where) => prisma.shift.findMany({ where, select: shiftSelect, orderBy: [{ startsAt: 'asc' }, { id: 'asc' }] });
 

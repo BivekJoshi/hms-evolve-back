@@ -1,7 +1,7 @@
 import { OPEN_PAPERS } from '../../config/patientRecord.js';
 import { permissionsOf } from '../../config/permissions.js';
 import prisma from '../../lib/prisma.js';
-import { patientSelect } from '../../lib/selects.js';
+import { patientDetailSelect } from '../../lib/selects.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { staysOf } from './admissionView.service.js';
 import { visibleTo } from './appointment.service.js';
@@ -30,9 +30,10 @@ export function patientsOf(user) {
 
 /** The patient, if this person may open the record, or "not found". */
 export async function findRecord(user, patientId) {
-  const patient = await prisma.patient.findFirst({ where: { AND: [patientsOf(user), { id: patientId }] }, select: patientSelect });
+  const patient = await prisma.patient.findFirst({ where: { AND: [patientsOf(user), { id: patientId }] }, select: patientDetailSelect });
   if (!patient) throw ApiError.notFound('Patient not found');
-  return toPatient(patient);
+  const { email, nationalId, ...rest } = toPatient(patient);
+  return worksWith(user).isDesk ? { ...rest, email, nationalId } : rest;
 }
 
 /** The papers this person may open. */

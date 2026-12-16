@@ -1,6 +1,6 @@
 import { permissionsOf } from '../../config/permissions.js';
 import prisma from '../../lib/prisma.js';
-import { consultationSelect, patientSelect, vitalsSelect } from '../../lib/selects.js';
+import { consultationSelect, latestReadingFirst, patientSelect, readingsThatCount, vitalsSelect } from '../../lib/selects.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { calculateBill } from '../../utils/billMath.js';
 import { isId } from '../../utils/readBody.js';
@@ -188,7 +188,7 @@ const toOrders = ({ complaint, findings, diagnosis, notes, ...orders }) => ({ ..
 async function readCare(user, { id, appointmentId, patient }) {
   const isDoctor = permissionsOf(user.role).includes('consultation:write');
   const [vitals, allergies, alerts, consultations, ...more] = await Promise.all([
-    prisma.vitalSigns.findMany({ where: { admissionId: id }, select: vitalsSelect, orderBy: { id: 'desc' }, take: 100 }),
+    prisma.vitalSigns.findMany({ where: { admissionId: id, ...readingsThatCount }, select: vitalsSelect, orderBy: latestReadingFirst, take: 100 }),
     readAllergies(patient.id),
     readAlerts(user, patient.id),
     // The visit it began with, then every round and summary, newest first.

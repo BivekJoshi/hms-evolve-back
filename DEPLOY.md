@@ -4,14 +4,15 @@ For the person setting up the server. Written for Ubuntu 24.04.
 
 There are two kinds of installation, and the steps are the same except where marked:
 
-- **Shared:** one online server for many hospitals. Each registers itself and sees only its own records.
-- **Own server:** one hospital, online or on a computer in the building. Sign-up closes after that hospital, and there is no landing page.
+- **Shared:** one online server for many hospitals. Each registers itself, sees only its own records, and gets an address of its own from its name: Star Hospital is at `star.hms.example.com`, with its web page, its sign-in and its work.
+- **Own server:** one hospital, online or on a computer in the building. Sign-up closes after that hospital. Its address opens the sign-in page, or the hospital's web page once its admin publishes one.
 
 Caddy (the web server) answers browsers over https, shows the pages and passes `/api` to the app. The app and the database only talk to this machine.
 
 ## Before you start
 
 - **Address.** Online: a domain name that points to the server. In the hospital: a name for this computer on your network, such as `hms.hospital.lan`.
+- **Shared server: one more DNS record**, so that the hospitals' addresses lead here too: `*.hms.example.com`, pointing to the same server.
 - **https is required.** Without it, browsers drop the sign-in cookie and nobody can sign in.
 - **Programs.** Node.js 22 in `/usr/bin/node`, PostgreSQL 16 or newer, and [Caddy](https://caddyserver.com/docs/install).
 - **Another disk for backups**, such as a second drive mounted at `/mnt/backup`.
@@ -67,6 +68,8 @@ cd /srv/hms/HMS-Frontend
 sudo -u hms npm ci
 # Own server only:
 echo 'VITE_SINGLE_HOSPITAL=true' | sudo -u hms tee .env.production.local
+# Shared server only, with your own address, as in CLIENT_URL but without https://:
+echo 'VITE_SITE_DOMAIN=hms.example.com' | sudo -u hms tee .env.production.local
 sudo -u hms npm run build
 
 sudo cp /srv/hms/HMS-Backend/deploy/hms*.service /srv/hms/HMS-Backend/deploy/hms-backup.timer /etc/systemd/system/
@@ -81,7 +84,7 @@ After `db:seed`, delete `SEED_SUPERADMIN_PASSWORD` from `.env`.
 
 ## 5. Web server
 
-Put your address in `deploy/Caddyfile`, then:
+Put your address in `deploy/Caddyfile`. On a shared server, also remove the `#` where the file says so. Then:
 
 ```sh
 sudo cp /srv/hms/HMS-Backend/deploy/Caddyfile /etc/caddy/Caddyfile
@@ -91,13 +94,15 @@ sudo systemctl reload caddy
 
 **Online:** Caddy gets the https certificate itself. Ports 80 and 443 must be open. Keep 5000 and 5432 closed to the outside.
 
+**Shared server:** a hospital's address gets its certificate the first time someone opens it, which takes a few seconds. Caddy asks the app first, so only the addresses of registered hospitals get one. Let's Encrypt gives at most 50 a week for one domain.
+
 **In the hospital:** remove the `#` before `tls internal` in the Caddyfile. Then, on every computer that will use the app, install this file from the server as a trusted root certificate: `/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt`. Until then the browser shows a warning.
 
 ## 6. First hospital
 
 1. Sign in as the platform admin, open **Plans** and add at least one. A hospital can't finish its verification without a plan.
 2. Sign out. Register the hospital at `/signup`, with its admin's email and a password.
-3. As the hospital's admin, fill in the verification, upload the documents, choose the plan and submit.
+3. You are now at the hospital's own address, on a shared server. As the hospital's admin, fill in the verification, upload the documents, choose the plan and submit.
 4. Sign in as the platform admin again, open **Verifications** and approve it.
 
 Do this right after installing. On an own server, the first hospital to register is the only one.

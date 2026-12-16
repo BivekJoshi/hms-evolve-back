@@ -10,7 +10,11 @@ for (const name of ['staffId', 'leaveTypeId', 'leaveId', 'shiftId', 'attendanceI
 
 // A person's own work, whatever their role
 router.get('/me', hr.getMine);
+router.get('/me/clock', hr.getClock);
 router.post('/me/clock', hr.pressClock);
+router.post('/me/break', hr.pressBreak);
+router.get('/me/reports', hr.getMyReports);
+router.put('/me/report', hr.putReport);
 router.post('/me/leave', hr.askLeave);
 router.post('/me/leave/:leaveId/cancel', hr.cancelMyLeave);
 router.post('/me/notes', hr.postNote);
@@ -45,6 +49,10 @@ router.delete('/roster/:shiftId', manage, hr.removeShift);
 router.get('/attendance', manage, hr.getAttendance);
 router.post('/attendance', manage, hr.addAttendance);
 router.post('/attendance/:attendanceId/correct', manage, hr.correctAttendance);
+
+// What people wrote about their days
+router.get('/reports', manage, hr.getReports);
+router.get('/people/:staffId/reports', manage, hr.getPersonReports);
 
 // Payroll
 const pay = requirePermission('payroll:manage');

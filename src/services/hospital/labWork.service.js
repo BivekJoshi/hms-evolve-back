@@ -210,7 +210,7 @@ export async function saveResults(user, id, body) {
     const isReady = status === 'DONE' && order.status !== 'DONE';
     return { order, critical, text: isReady || isCorrected ? `Lab results of ${order.patient.name} ${isReady ? 'are ready' : 'were corrected'}` : null };
   });
-  const place = placeOf(news.order, 'LAB_ORDER');
+  const place = placeOf(news.order, 'LAB');
   if (news.critical.length) {
     const [{ doctorId }] = news.critical;
     const text = `Critical: ${news.order.patient.name}, ${news.critical.map((item) => item.summary).join(', ')}`;

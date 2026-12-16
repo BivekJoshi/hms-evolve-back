@@ -15,6 +15,7 @@ import purchasingRoutes from '../src/routes/purchasing.routes.js';
 import recordRoutes from '../src/routes/record.routes.js';
 import taskRoutes from '../src/routes/task.routes.js';
 import theatreRoutes from '../src/routes/theatre.routes.js';
+import websiteRoutes from '../src/routes/website.routes.js';
 import { localDay } from '../src/utils/localTime.js';
 import { browser, newDoctor, newHospital, newPatient, newStaff, newSuperAdmin, startApp, stopApp } from './helpers.js';
 
@@ -134,6 +135,17 @@ async function fullHospital(mark) {
   await must(admin.post('/hospital/licences', photo(null, { kind: 'OTHER', number: mark, authority: mark, issuedOn: '2026-01-01' })));
 
   const { equipment } = await must(admin.post('/hospital/equipment', { name: `${mark} monitor` }));
+  const { website } = await must(admin.get('/hospital/website'));
+  await must(admin.put('/hospital/website', { ...website, headline: mark, takesMessages: true }));
+  await must(admin.patch('/hospital/website', { isPublished: true }));
+  await must(browser().post(`/sites/${website.slug}/messages`, { name: mark, phone: '9800000000', text: mark }));
+  const sitePicture = await must(admin.post('/hospital/website/files', photo(null, { name: mark })));
+  const sitePage = await must(admin.post('/hospital/website/pages', { title: mark }));
+  await must(admin.put(`/hospital/website/pages/${sitePage.page.id}`, { ...sitePage.page, sections: [{ type: 'TEXT', text: mark }] }));
+  const { page: livePage } = await must(admin.post(`/hospital/website/pages/${sitePage.page.id}/publish`));
+  const sitePost = await must(admin.post('/hospital/website/posts', { kind: 'NEWS', title: mark, body: mark, show: 'NOW' }));
+  await must(admin.post('/hospital/website/faqs', { question: mark, answer: mark }));
+  await must(admin.post('/hospital/website/testimonials', { name: mark, text: mark, hasAgreed: true }));
   // What stays true from one visit to the next, and a colleague to refer to
   const colleague = await newDoctor(admin, { name: `${mark} colleague` });
   const onRecord = async (what, body) => (await must(DOCTOR.post(`/hospital/records/${patient.id}/${what}`, body))).record;
@@ -142,6 +154,8 @@ async function fullHospital(mark) {
   const { health: { doctorsElsewhere } } = await onRecord('doctors', { name: mark, treats: 'Heart', place: mark });
   const { papers } = await onRecord('papers', photo(null, { kind: 'OTHER', title: mark }));
   const { notes: { problems } } = await onRecord('problems', { name: mark });
+  const { section: { rows: [vitals] } } = await must(DOCTOR.post(`/hospital/records/${patient.id}/readings`, { pulse: 70 }));
+  await must(DOCTOR.post(`/hospital/records/${patient.id}/notes`, { text: mark, requestKey: key() }));
   await onRecord('warnings', { kind: 'FALLS', detail: mark });
   await onRecord('vaccinations', { vaccine: mark, givenOn: '2026-01-01', givenHere: false });
   await onRecord('consents', { kind: 'TREATMENT', detail: mark, isGiven: true, byPatient: true });
@@ -166,6 +180,7 @@ async function fullHospital(mark) {
   await must(admin.post('/hospital/hr/roster', { staffIds: [doctor.id], days: [localDay()], start: '00:00', end: '23:59', note: mark }));
   await must(DOCTOR.post('/hospital/hr/me/clock', { isHere: true }));
   const { work: { notes: [note] } } = await must(DOCTOR.post('/hospital/hr/me/notes', { text: mark }));
+  await must(DOCTOR.put('/hospital/hr/me/report', { day: localDay(), text: mark }));
   const { payroll } = await must(people.ACCOUNTANT.post('/hospital/hr/payroll', { fromDay: '2026-11-01', toDay: '2026-11-30', requestKey: key() }));
   await must(admin.post(`/hospital/hr/payroll/${payroll.id}/finish`));
   const paidRun = await must(people.ACCOUNTANT.post(`/hospital/hr/payroll/${payroll.id}/payments`, { payslipIds: [payroll.payslips[0].id], method: 'CASH' }));
@@ -187,7 +202,7 @@ async function fullHospital(mark) {
     timeOffId: (await prisma.doctorTimeOff.findFirst({ where: { doctorId: doctor.id } })).id,
     patientId: patient.id, insuranceId: insurances[0].id, insurerId: insurer.id, appointmentId: visit.id, code: visit.bookingCode,
     allergyId: (await prisma.allergy.findFirst({ where: { patientId: patient.id } })).id,
-    contactId: contacts[0].id, paperId: papers[0].id, problemId: problems[0].id, warningId: await first('patientWarning'),
+    contactId: contacts[0].id, paperId: papers[0].id, problemId: problems[0].id, vitalsId: vitals.id, warningId: await first('patientWarning'),
     vaccinationId: health.vaccinations[0].id, consentId: health.consents[0].id, woundId: wounds[0].id, checkId: health.wounds[0].checks[0].id,
     referralId: referrals[0].id, colleagueId: colleague.id,
     taxRuleId: taxRule?.id ?? (await first('taxRule')), serviceId: service.id, billId: bill.id,
@@ -198,7 +213,7 @@ async function fullHospital(mark) {
     wardPrescribedId: onWard.prescribedId, entryId: given.id, fluidId: fluid.id, planId: plan.id,
     studyId: study.id, orderStudyId: scan.studies[0].id, imagingOrderId: scan.id,
     prescribedId: (await prisma.prescribedMedicine.findFirst({ where: { consultationId: written.visit.consultation.id } })).id,
-    writeOffId: await first('writeOff'), licenceId: await first('hospitalLicence'), equipmentId: equipment.id, staffPaperId: await first('staffPaper'), leavingCheckId: await first('leavingCheck'), handoverId: await first('wardHandover'), nurseId,
+    writeOffId: await first('writeOff'), licenceId: await first('hospitalLicence'), equipmentId: equipment.id, faqId: await first('faq'), testimonialId: await first('testimonial'), pageId: livePage.id, versionId: livePage.versions[0].id, postId: sitePost.post.id, fileId: sitePicture.file.id, fileKey: sitePicture.file.key, messageId: await first('siteMessage'), slug: livePage.slug, staffPaperId: await first('staffPaper'), leavingCheckId: await first('leavingCheck'), handoverId: await first('wardHandover'), nurseId,
     pairId: await first('medicinePair'), templateId: await first('noteTemplate'),
     roomId: room.id, surgeryId: surgery.id, memberId: theatreRecord.members[0].id, implantId: theatreRecord.implants[0].id, specimenId: theatreRecord.samples[0].id, readingId: theatreRecord.readings[0].id, taskId: await first('staffTask'), reminderId: booked.id,
     noteId: note.id, elsewhereId: doctorsElsewhere[0].id, leaveTypeId: leaveType.id, leaveId: await first('leave'), shiftId: await first('shift'), attendanceId: await first('attendance'),
@@ -224,6 +239,10 @@ const BODIES = {
   'PUT /records/:patientId/contacts/:contactId': () => ({ name: 'Mine', relation: 'Mine', phone: '1' }),
   'POST /records/:patientId/vaccinations/:vaccinationId/remove': () => ({ reason: 'Mine' }),
   'POST /records/:patientId/wounds/:woundId/close': () => ({ closedAs: 'HEALED' }),
+  'POST /records/:patientId/readings/:vitalsId/correct': () => ({ pulse: 70, reason: 'Mine' }),
+  'POST /records/:patientId/care-plans/:planId/entries': () => ({ kind: 'HOLD', text: 'Mine' }),
+  'POST /records/:patientId/care-plans/:planId/end': () => ({ outcome: 'Mine' }),
+  'POST /records/:patientId/medicines/:prescribedId/stop': () => ({ reason: 'Mine' }),
   'POST /records/:patientId/problems/:problemId/close': () => ({ closedAs: 'RESOLVED' }),
   'POST /records/:patientId/referrals/:referralId/answer': () => ({ answer: 'REPLY', reply: 'Mine' }),
   'POST /tasks/:taskId/pass': () => ({ role: 'NURSE' }),
@@ -279,6 +298,15 @@ const BODIES = {
   'POST /theatre/surgeries/:surgeryId/readings': () => ({ pulse: 70, requestKey: key() }),
   'POST /theatre/surgeries/:surgeryId/readings/:readingId/cancel': () => ({ reason: 'Mine' }),
   'PUT /equipment/:equipmentId': () => ({ name: 'Mine' }),
+  'PUT /website/faqs/:faqId': () => ({ question: 'Mine', answer: 'Mine' }),
+  'PATCH /website/faqs/:faqId': () => ({ isActive: false }),
+  'PUT /website/testimonials/:testimonialId': () => ({ name: 'Mine', text: 'Mine' }),
+  'PATCH /website/testimonials/:testimonialId': () => ({ isActive: false }),
+  'PUT /website/pages/:pageId': () => ({ title: 'Mine', slug: 'mine', sections: [] }),
+  'POST /website/pages/:pageId/restore': (ids) => ({ versionId: ids.versionId }),
+  'PUT /website/posts/:postId': () => ({ kind: 'NEWS', title: 'Mine', body: 'Mine', show: 'NO' }),
+  'PUT /website/files/:fileId': () => ({ name: 'Mine' }),
+  'PATCH /website/messages/:messageId': () => ({ isAnswered: true }),
   'POST /equipment/:equipmentId/broken': () => ({ note: 'Mine', requestKey: key() }),
   'POST /equipment/:equipmentId/events': () => ({ kind: 'SERVICE', requestKey: key() }),
   'PUT /theatre/surgeries/:surgeryId/notes': () => ({ kind: 'OPERATION', procedure: 'Mine' }),
@@ -319,6 +347,7 @@ const ROUTES = [
   ...listRoutes(hrRoutes, '/hr'),
   ...listRoutes(licenceRoutes, '/licences'),
   ...listRoutes(equipmentRoutes, '/equipment'),
+  ...listRoutes(websiteRoutes, '/website'),
   ...listRoutes(accountsRoutes, '/accounts').filter((route) => route.path !== '/accounts/journal/file'), // a file, not JSON: the journal again
 ];
 
@@ -333,8 +362,9 @@ async function fingerprint() {
   return parts;
 }
 
-// The logo is a picture, and takes no number: everyone gets their own hospital's.
-const LISTS = ROUTES.filter((route) => route.method === 'GET' && !route.path.includes(':') && route.path !== '/logo').map((route) => route.path);
+// These are pictures, and take no number: everyone gets their own hospital's.
+const PICTURES = ['/logo', '/website/cover'];
+const LISTS = ROUTES.filter((route) => route.method === 'GET' && !route.path.includes(':') && !PICTURES.includes(route.path)).map((route) => route.path);
 
 /** What every list and report says to the admin of a hospital. */
 async function readAll(admin) {
@@ -350,6 +380,7 @@ let quiet; // a hospital where nothing happens, and what its admin saw before th
 before(async () => {
   await startApp();
   const { admin } = await newHospital();
+  await admin.post('/hospital/hr/me/clock', { isHere: false }); // the time at work would go on
   quiet = { admin, seen: await readAll(admin) };
   theirs = await fullHospital('Secret');
   mine = await fullHospital('Own');
@@ -398,7 +429,7 @@ test("no list, search or report shows anything of another hospital's", async () 
   const queries = ['', '?search=Secret', `?patientId=${patientId}`, `?doctorId=${doctorId}&departmentId=${departmentId}&ids=${medicineId}`];
   for (const path of LISTS) {
     const statuses = new Set();
-    let hasNames = /^\/(reports|limits$|warnings$|notifications\/unread$|accounts\/(overview|balance-sheet)$)/.test(path); // figures only
+    let hasNames = /^\/(reports|limits$|warnings$|notifications\/unread$|accounts\/(overview|balance-sheet)$|website\/overview$)/.test(path); // figures only
     for (const role of ROLES) {
       for (const query of queries) {
         const answer = await mine.people[role].get(`/hospital${path}${query}`);
@@ -471,6 +502,8 @@ const USES = [
   ['PHARMACIST', 'POST /purchasing/orders', ['supplierId', 'medicineId'], (ids) => ({ supplierId: ids.supplierId, lines: [{ medicineId: ids.medicineId, quantity: 1, unitCost: 1 }], requestKey: key() })],
   ['PHARMACIST', 'POST /purchasing/deliveries', ['supplierId', 'medicineId'], (ids) => ({ supplierId: ids.supplierId, lines: [{ medicineId: ids.medicineId, batchNo: 'D', expiresOn: '2035-01-01', quantity: 1, unitCost: 1 }], requestKey: key() })],
   ['PHARMACIST', 'POST /purchasing/deliveries', ['purchaseId', 'purchaseLineId'], (ids) => ({ orderId: ids.purchaseId, lines: [{ purchaseLineId: ids.purchaseLineId, batchNo: 'E', expiresOn: '2035-01-01', quantity: 1, unitCost: 1 }], requestKey: key() })],
+  ['ADMIN', 'POST /website/posts', ['fileId'], (ids) => ({ kind: 'NEWS', title: 'x', body: 'x', show: 'NO', pictureId: ids.fileId })],
+  ['ADMIN', 'POST /website/pages/:pageId/restore', ['versionId'], (ids) => ({ versionId: ids.versionId })],
   ['PHARMACIST', 'POST /pharmacy/reviews', ['consultationId'], (ids) => ({ kind: 'PRESCRIBED', id: ids.consultationId, result: 'FINE' })],
   ['PHARMACIST', 'POST /pharmacy/dispense', ['medicineId', 'patientId'], (ids) => ({ patientId: ids.patientId, lines: [{ medicineId: ids.medicineId, quantity: 1 }], allergiesAsked: true, allergyReason: 'x', payment: cash({ expectedTotal: 1 }) })],
   ['PHARMACIST', 'POST /pharmacy/dispense', ['consultationId', 'prescribedId'], (ids) => ({ consultationId: ids.consultationId, lines: [{ medicineId: ids.medicineId, prescribedId: ids.prescribedId, quantity: 1 }], allergiesAsked: true, allergyReason: 'x', payment: cash({ expectedTotal: 1 }) })],

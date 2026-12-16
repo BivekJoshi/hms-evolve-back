@@ -1,6 +1,6 @@
 import { permissionsOf } from '../../config/permissions.js';
 import prisma from '../../lib/prisma.js';
-import { consultationSelect, vitalsSelect } from '../../lib/selects.js';
+import { consultationSelect, latestReadingFirst, readingsThatCount, vitalsSelect } from '../../lib/selects.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { fromDateColumn } from '../../utils/localTime.js';
 import { findAppointment } from './appointment.service.js';
@@ -20,10 +20,11 @@ import { whereNow } from './stayAccount.service.js';
 const HISTORY_LENGTH = 10;
 const LAB_LENGTH = 20;
 
-export const toVitals = ({ recordedBy, temperature, weight, ...reading }) => ({
+export const toVitals = ({ recordedBy, temperature, weight, height, ...reading }) => ({
   ...reading,
   temperature: temperature && Number(temperature),
   weight: weight && Number(weight),
+  height: height && Number(height),
   recordedBy: recordedBy.name,
 });
 
@@ -100,7 +101,7 @@ export async function openVisit(user, appointmentId) {
   const writesNotes = permissionsOf(user.role).includes('consultation:write');
 
   const [vitals, allergies, alerts, admission, doctor, hospital, notes] = await Promise.all([
-    prisma.vitalSigns.findMany({ where: { hospitalId, appointmentId }, select: vitalsSelect, orderBy: { id: 'desc' } }),
+    prisma.vitalSigns.findMany({ where: { hospitalId, appointmentId, ...readingsThatCount }, select: vitalsSelect, orderBy: latestReadingFirst }),
     readAllergies(appointment.patient.id),
     readAlerts(user, appointment.patient.id),
     prisma.admission.findFirst({

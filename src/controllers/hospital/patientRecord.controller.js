@@ -16,6 +16,7 @@ import {
   takeConsent,
   withdrawConsent,
 } from '../../services/hospital/patientHealth.service.js';
+import { listFilterChoices } from '../../services/hospital/patientFilter.service.js';
 import { addPaper, readPaper, removePaper } from '../../services/hospital/patientPaper.service.js';
 import { readPhoto, removePhoto, savePhoto } from '../../services/hospital/patientPhoto.service.js';
 import { listRecords, openRecord } from '../../services/hospital/patientRecord.service.js';
@@ -40,9 +41,18 @@ const file = (read, ...ids) =>
     sendPrivateFile(res, path, details);
   });
 
-/** GET /records?search=&page= — the patients this person may open. */
+/**
+ * GET /records?search=&page= — the patients this person may open. Also narrowed by
+ * problem, gender, ageFrom, ageTo, address, standing, insurance, registeredFrom,
+ * registeredTo, and by their last time here: seen=NEVER, seenFrom, seenTo, departmentId, doctorId.
+ */
 export const getRecords = asyncHandler(async (req, res) => {
   res.status(200).json({ success: true, ...(await listRecords(req.user, req.query)) });
+});
+
+/** GET /records/filters — the departments, doctors and insurers to narrow it by. */
+export const getRecordFilters = asyncHandler(async (req, res) => {
+  res.status(200).json({ success: true, ...(await listFilterChoices(req.user)) });
 });
 
 export const getRecord = asyncHandler(async (req, res) => {
