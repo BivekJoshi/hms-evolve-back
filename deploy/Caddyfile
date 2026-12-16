@@ -42,12 +42,13 @@ hms.example.com {
 		file_server
 	}
 
-	# Every other address is a page of the app.
+	# Every other address is a page of the app. It may stand in a frame only on a page of
+	# the same address: the Look page shows the hospital's web page in one.
 	handle {
 		root * /srv/hms/HMS-Frontend/dist
 		try_files {path} /index.html
 		header Cache-Control no-cache
-		header Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		header Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
 		file_server
 	}
 }

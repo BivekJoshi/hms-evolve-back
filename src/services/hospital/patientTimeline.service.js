@@ -52,7 +52,7 @@ const SOURCES = [
     kind: 'STAY', for: everyone, table: 'admission', at: 'admittedAt',
     where: ({ user, patientId }) => ({ AND: [staysOf(user), { patientId, status: { not: 'CANCELLED' } }] }),
     select: { admissionNo: true, doctor: name, stays: { select: { wardName: true, bedName: true }, orderBy: { id: 'asc' }, take: 1 } },
-    show: ({ id, stays: [bed], doctor }) => ({ code: 'ADMITTED', title: bed ? `${bed.wardName}, ${bed.bedName}` : null, by: doctor.name, target: { page: 'STAY', id } }),
+    show: ({ id, stays: [bed], doctor }) => ({ code: 'ADMITTED', title: bed ? `${bed.wardName}, bed ${bed.bedName}` : null, by: doctor.name, target: { page: 'STAY', id } }),
   },
   {
     kind: 'STAY', for: everyone, table: 'admission', at: 'dischargedAt',

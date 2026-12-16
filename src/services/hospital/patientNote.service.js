@@ -15,6 +15,7 @@ import { toConsultation } from './visit.service.js';
 const LATEST = 100;
 const name = { select: { name: true } };
 const select = { id: true, kind: true, text: true, isNursing: true, createdAt: true, writtenBy: name };
+const stay = { select: { admittedAt: true, dischargedAt: true, outcome: true, outcomeNote: true } }; // for a discharge summary on paper
 const toNote = ({ writtenBy, ...note }) => ({ ...note, writtenBy: writtenBy.name });
 
 export async function listNotes(user, patientId) {
@@ -35,7 +36,7 @@ export async function listNotes(user, patientId) {
       take: LATEST,
     }),
     isDoctor
-      ? prisma.consultation.findMany({ where: { ...ofPatient, finishedAt: { not: null } }, select: { ...consultationSelect, admissionId: true }, orderBy: { finishedAt: 'desc' }, take: LATEST })
+      ? prisma.consultation.findMany({ where: { ...ofPatient, finishedAt: { not: null } }, select: { ...consultationSelect, admission: stay }, orderBy: { finishedAt: 'desc' }, take: LATEST })
       : [],
   ]);
   return {

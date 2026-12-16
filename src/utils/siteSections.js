@@ -70,7 +70,7 @@ const isBlank = (value, name) => (name === 'link' ? !value?.label || !value.to :
 
 /** Why a page can't be published yet, in sentences. `fileIds`: the pictures and files there are. */
 export function gapsIn({ title, summary, sections }, fileIds) {
-  const gaps = marksIn([title, summary, sections]).map((mark) => `Write your own in place of “${mark}”.`);
+  const gaps = marksIn([title, summary, sections]).map((mark) => `Write your own in place of “${mark.replace(/\.$/, '')}”.`);
   if (!sections.length) gaps.push('The page has no sections yet.');
   sections.forEach((section, index) => {
     const { label, needs = [], needsItems } = SECTIONS[section.type];

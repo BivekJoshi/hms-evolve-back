@@ -64,7 +64,7 @@ export const putContact = answer(200, 'Contact updated', updateContact, 'contact
 export const deleteContact = answer(200, 'Contact removed', removeContact, 'contactId');
 
 /** POST …/papers — the form fields `kind`, `title`, `day` and `file`. */
-export const postPaper = answer(201, 'Paper added', addPaper);
+export const postPaper = answer(201, 'Added to the papers', addPaper);
 export const getPaper = file(readPaper, 'paperId');
 export const deletePaper = answer(200, 'Paper taken off', removePaper, 'paperId');
 
