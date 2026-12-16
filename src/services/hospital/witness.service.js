@@ -26,7 +26,7 @@ export async function askWitness(user, body, { roles, missing }) {
   });
   if (!(await passwordMatches(body.witnessPassword, witness?.password))) {
     if (witness) await writeSignIn({ userId: witness.id, hospital: witness.hospital, kind: 'SIGN_IN_FAILED', text: 'Wrong password as a witness' });
-    throw ApiError.forbidden("This is not the witness's password", { code: 'WRONG_WITNESS' });
+    throw ApiError.forbidden('This password does not belong to the colleague you chose', { code: 'WRONG_WITNESS' });
   }
   return witness.id;
 }

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import {
   deleteAllergy,
   deleteContact,
+  deleteDoctorElsewhere,
   deletePaper,
   deletePhoto,
   dropDeath,
@@ -17,6 +18,7 @@ import {
   postConsent,
   postContact,
   postDeath,
+  postDoctorElsewhere,
   postPaper,
   postProblem,
   postReferral,
@@ -26,6 +28,7 @@ import {
   postWound,
   postWoundCheck,
   putContact,
+  putDoctorElsewhere,
   putPhoto,
   replyToReferral,
   stopReferral,
@@ -42,7 +45,7 @@ import { receiveDocument } from '../middleware/upload.js';
  * patients a person may open is decided in patientAccess.service.js.
  */
 const router = Router();
-for (const name of ['patientId', 'contactId', 'paperId', 'allergyId', 'vaccinationId', 'warningId', 'consentId', 'woundId', 'checkId', 'problemId', 'referralId']) {
+for (const name of ['patientId', 'contactId', 'paperId', 'allergyId', 'vaccinationId', 'warningId', 'consentId', 'woundId', 'checkId', 'problemId', 'referralId', 'elsewhereId']) {
   router.param(name, idParam);
 }
 
@@ -66,6 +69,9 @@ router.delete('/:patientId/papers/:paperId', deletePaper);
 const bedside = requirePermission('vitals:record');
 router.post('/:patientId/allergies', bedside, postAllergy);
 router.delete('/:patientId/allergies/:allergyId', bedside, deleteAllergy);
+router.post('/:patientId/doctors', bedside, postDoctorElsewhere);
+router.put('/:patientId/doctors/:elsewhereId', bedside, putDoctorElsewhere);
+router.delete('/:patientId/doctors/:elsewhereId', bedside, deleteDoctorElsewhere);
 router.post('/:patientId/vaccinations', bedside, postVaccination);
 router.post('/:patientId/vaccinations/:vaccinationId/remove', bedside, dropVaccination);
 router.post('/:patientId/warnings', bedside, postWarning);

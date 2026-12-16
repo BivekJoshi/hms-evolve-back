@@ -151,6 +151,7 @@ model Hospital {
   cashCounts        CashCount[]
   bookClosings      BookClosing[]
   contacts          PatientContact[]
+  doctorsElsewhere  PatientDoctor[]
   patientPapers     PatientPaper[]
   problems          Problem[]
   vaccinations      Vaccination[]
@@ -172,6 +173,7 @@ model Hospital {
   controlledEntries ControlledEntry[]
   medicinePairs     MedicinePair[]
   noteTemplates     NoteTemplate[]
+  personalNotes     PersonalNote[]
   writeOffs         WriteOff[]
   leavingChecks     LeavingCheck[]
   reviews           Review[]
@@ -377,6 +379,9 @@ model User {
   wardMedicinesChecked      WardMedicine[]      @relation("WardMedicineCheckedBy")
   medicinePairs             MedicinePair[]
   noteTemplates             NoteTemplate[]
+  personalNotes             PersonalNote[]
+  doctorsElsewhereAdded     PatientDoctor[]     @relation("DoctorElsewhereAddedBy")
+  doctorsElsewhereRemoved   PatientDoctor[]     @relation("DoctorElsewhereRemovedBy")
   writeOffsCreated          WriteOff[]          @relation("WriteOffCreatedBy")
   writeOffsDecided          WriteOff[]          @relation("WriteOffDecidedBy")
   disposals                 Disposal[]
@@ -671,6 +676,7 @@ model Patient {
   admissions        Admission[]
   insurances        PatientInsurance[]
   contacts          PatientContact[]
+  doctorsElsewhere  PatientDoctor[]
   papers            PatientPaper[]
   problems          Problem[]
   vaccinations      Vaccination[]
@@ -1267,6 +1273,24 @@ model NoteTemplate {
   @@unique([ownerId, name])
   @@index([hospitalId, isShared])
   @@map("note_templates")
+}
+
+/// What someone who works here writes down for themselves. Nobody else reads it.
+model PersonalNote {
+  id         Int      @id @default(autoincrement())
+  hospitalId Int      @map("hospital_id")
+  ownerId    Int      @map("owner_id")
+  text       String   @db.Text
+  /// Kept above the others.
+  isPinned   Boolean  @default(false) @map("is_pinned")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at")
+
+  hospital Hospital @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  owner    User     @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+
+  @@index([ownerId])
+  @@map("personal_notes")
 }
 
 /// What arrived together and expires together.
@@ -3316,6 +3340,32 @@ model BookClosing {
 // papers are the front desk's; the rest is medical, for the nurses and doctors who
 // look after the patient (patientRecord.service.js).
 // -----------------------------------------------------------------------------
+
+/// A doctor of the patient's who doesn't work here: their family doctor, or the
+/// specialist another hospital sends them to.
+model PatientDoctor {
+  id          Int       @id @default(autoincrement())
+  hospitalId  Int       @map("hospital_id")
+  patientId   Int       @map("patient_id")
+  name        String    @db.VarChar(160)
+  /// What they treat: family doctor, heart, kidneys.
+  treats      String    @db.VarChar(120)
+  place       String?   @db.VarChar(160)
+  phone       String?   @db.VarChar(50)
+  addedById   Int       @map("added_by_id")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @default(now()) @updatedAt @map("updated_at")
+  removedById Int?      @map("removed_by_id")
+  removedAt   DateTime? @map("removed_at")
+
+  hospital  Hospital @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  patient   Patient  @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  addedBy   User     @relation("DoctorElsewhereAddedBy", fields: [addedById], references: [id], onDelete: Restrict)
+  removedBy User?    @relation("DoctorElsewhereRemovedBy", fields: [removedById], references: [id], onDelete: Restrict)
+
+  @@index([patientId])
+  @@map("patient_doctors")
+}
 
 /// Someone to call about the patient.
 model PatientContact {

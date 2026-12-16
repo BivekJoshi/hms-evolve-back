@@ -139,6 +139,7 @@ async function fullHospital(mark) {
   const onRecord = async (what, body) => (await must(DOCTOR.post(`/hospital/records/${patient.id}/${what}`, body))).record;
   const { contacts } = await onRecord('contacts', { name: mark, relation: 'Mother', phone: mark });
   await must(desk.put(`/hospital/records/${patient.id}/photo`, photo()));
+  const { health: { doctorsElsewhere } } = await onRecord('doctors', { name: mark, treats: 'Heart', place: mark });
   const { papers } = await onRecord('papers', photo(null, { kind: 'OTHER', title: mark }));
   const { notes: { problems } } = await onRecord('problems', { name: mark });
   await onRecord('warnings', { kind: 'FALLS', detail: mark });
@@ -164,6 +165,7 @@ async function fullHospital(mark) {
   await must(DOCTOR.post('/hospital/hr/me/leave', { leaveTypeId: leaveType.id, fromDay: '2027-03-01', requestKey: key() }));
   await must(admin.post('/hospital/hr/roster', { staffIds: [doctor.id], days: [localDay()], start: '00:00', end: '23:59', note: mark }));
   await must(DOCTOR.post('/hospital/hr/me/clock', { isHere: true }));
+  const { work: { notes: [note] } } = await must(DOCTOR.post('/hospital/hr/me/notes', { text: mark }));
   const { payroll } = await must(people.ACCOUNTANT.post('/hospital/hr/payroll', { fromDay: '2026-11-01', toDay: '2026-11-30', requestKey: key() }));
   await must(admin.post(`/hospital/hr/payroll/${payroll.id}/finish`));
   const paidRun = await must(people.ACCOUNTANT.post(`/hospital/hr/payroll/${payroll.id}/payments`, { payslipIds: [payroll.payslips[0].id], method: 'CASH' }));
@@ -199,7 +201,7 @@ async function fullHospital(mark) {
     writeOffId: await first('writeOff'), licenceId: await first('hospitalLicence'), equipmentId: equipment.id, staffPaperId: await first('staffPaper'), leavingCheckId: await first('leavingCheck'), handoverId: await first('wardHandover'), nurseId,
     pairId: await first('medicinePair'), templateId: await first('noteTemplate'),
     roomId: room.id, surgeryId: surgery.id, memberId: theatreRecord.members[0].id, implantId: theatreRecord.implants[0].id, specimenId: theatreRecord.samples[0].id, readingId: theatreRecord.readings[0].id, taskId: await first('staffTask'), reminderId: booked.id,
-    leaveTypeId: leaveType.id, leaveId: await first('leave'), shiftId: await first('shift'), attendanceId: await first('attendance'),
+    noteId: note.id, elsewhereId: doctorsElsewhere[0].id, leaveTypeId: leaveType.id, leaveId: await first('leave'), shiftId: await first('shift'), attendanceId: await first('attendance'),
     payrollId: payroll.id, payslipId: payroll.payslips[0].id, salaryPaymentId: paidRun.payroll.payslips[0].payment.id,
     bookAccountId: ownAccount.id, cashAccountId: cashAccount.id, journalId: entry.id, closingId: closings[0].id,
     supplierId: supplier.id, purchaseId: purchase.id, purchaseLineId: purchase.lines[0].id, deliveryId: delivery.id, supplierPaymentId: paidSupplier.id,
@@ -217,6 +219,8 @@ const BODIES = {
   'PUT /patients/:patientId/insurance/:insuranceId': () => ({ memberNo: '1' }),
   'POST /patients/:patientId/insurance/:insuranceId/card': () => photo(),
   'PUT /records/:patientId/photo': () => photo(),
+  'PUT /records/:patientId/doctors/:elsewhereId': () => ({ name: 'Mine', treats: 'Mine' }),
+  'PUT /hr/me/notes/:noteId': () => ({ text: 'Mine' }),
   'PUT /records/:patientId/contacts/:contactId': () => ({ name: 'Mine', relation: 'Mine', phone: '1' }),
   'POST /records/:patientId/vaccinations/:vaccinationId/remove': () => ({ reason: 'Mine' }),
   'POST /records/:patientId/wounds/:woundId/close': () => ({ closedAs: 'HEALED' }),

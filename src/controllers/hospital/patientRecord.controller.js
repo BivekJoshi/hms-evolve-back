@@ -1,4 +1,5 @@
 import { sendPrivateFile } from '../../lib/documentFile.js';
+import { addDoctorElsewhere, removeDoctorElsewhere, updateDoctorElsewhere } from '../../services/hospital/patientDoctor.service.js';
 import { addContact, removeContact, updateContact } from '../../services/hospital/patientContact.service.js';
 import {
   addAllergy,
@@ -60,6 +61,10 @@ export const deletePaper = answer(200, 'Paper taken off', removePaper, 'paperId'
 export const putPhoto = answer(200, 'Photo saved', savePhoto);
 export const getPhoto = file(readPhoto);
 export const deletePhoto = answer(200, 'Photo removed', removePhoto);
+
+export const postDoctorElsewhere = answer(201, 'Doctor added', addDoctorElsewhere);
+export const putDoctorElsewhere = answer(200, 'Doctor updated', updateDoctorElsewhere, 'elsewhereId');
+export const deleteDoctorElsewhere = answer(200, 'Doctor removed', removeDoctorElsewhere, 'elsewhereId');
 
 export const postAllergy = answer(201, 'Allergies updated', addAllergy);
 export const deleteAllergy = answer(200, 'Allergy removed', removeAllergy, 'allergyId');

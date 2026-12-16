@@ -10,6 +10,7 @@ import { searchPatients, toPatient } from './patient.service.js';
 import { findRecord, papersOf, patientsOf, worksWith } from './patientAccess.service.js';
 import { decisionSelect, readProblems, readWarnings, toDecision } from './patientAlerts.service.js';
 import { stillToBook } from './patientBooking.service.js';
+import { readDoctorsElsewhere } from './patientDoctor.service.js';
 import { referralSelect, toReferral } from './referral.service.js';
 import { readAllergies, readHistory } from './visit.service.js';
 
@@ -143,18 +144,19 @@ async function readConsents(patientId) {
 
 /** What keeps the patient safe: for nurses and doctors. */
 async function readHealth(patientId) {
-  const [allergies, decisions, vaccinations, wounds, consents, death] = await Promise.all([
+  const [allergies, decisions, vaccinations, wounds, consents, doctorsElsewhere, death] = await Promise.all([
     readAllergies(patientId),
     prisma.resuscitation.findMany({ where: { patientId }, select: decisionSelect, orderBy: { id: 'desc' } }),
     readVaccinations(patientId),
     readWounds(patientId),
     readConsents(patientId),
+    readDoctorsElsewhere(patientId),
     prisma.death.findFirst({
       where: { patientId, cancelledAt: null },
       select: { id: true, diedAt: true, place: true, cause: true, isPoliceCase: true, toldTo: true, note: true, createdAt: true, recordedBy: by },
     }),
   ]);
-  return { ...allergies, resuscitations: decisions.map(toDecision), vaccinations, wounds, consents, death: death && toDeath(death) };
+  return { ...allergies, resuscitations: decisions.map(toDecision), vaccinations, wounds, consents, doctorsElsewhere, death: death && toDeath(death) };
 }
 
 /** The doctors' part. */

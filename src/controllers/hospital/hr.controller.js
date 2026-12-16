@@ -3,6 +3,7 @@ import * as attendance from '../../services/hospital/attendance.service.js';
 import * as people from '../../services/hospital/employment.service.js';
 import * as leave from '../../services/hospital/leave.service.js';
 import { getMyWork } from '../../services/hospital/myWork.service.js';
+import * as notes from '../../services/hospital/personalNote.service.js';
 import * as payroll from '../../services/hospital/payroll.service.js';
 import * as roster from '../../services/hospital/roster.service.js';
 import * as papers from '../../services/hospital/staffPaper.service.js';
@@ -133,4 +134,17 @@ export const askLeave = asyncHandler(async (req, res) => {
 export const cancelMyLeave = asyncHandler(async (req, res) => {
   await leave.cancelLeave(req.user, idOf(req, 'leaveId'), { isOwn: true });
   ok(res, { message: 'Leave cancelled', work: await getMyWork(req.user) });
+});
+
+export const postNote = asyncHandler(async (req, res) => {
+  await notes.addNote(req.user, req.body || {});
+  ok(res, { message: 'Note saved', work: await getMyWork(req.user) }, 201);
+});
+export const putNote = asyncHandler(async (req, res) => {
+  await notes.updateNote(req.user, idOf(req, 'noteId'), req.body || {});
+  ok(res, { message: 'Note saved', work: await getMyWork(req.user) });
+});
+export const dropNote = asyncHandler(async (req, res) => {
+  await notes.deleteNote(req.user, idOf(req, 'noteId'));
+  ok(res, { message: 'Note deleted', work: await getMyWork(req.user) });
 });

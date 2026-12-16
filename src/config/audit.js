@@ -26,8 +26,15 @@ export const OTHER_WORDS = {
   'POST /ward-board/handovers/:handoverId/take': 'Took over a ward',
 };
 
-/** Changes nobody needs to look up. */
-export const NOT_WRITTEN = ['POST /notifications/read', 'POST /appointments/:appointmentId/check-medicines', 'POST /admissions/:admissionId/check-medicines'];
+/** Changes nobody needs to look up, and people's own notes. */
+export const NOT_WRITTEN = [
+  'POST /notifications/read',
+  'POST /appointments/:appointmentId/check-medicines',
+  'POST /admissions/:admissionId/check-medicines',
+  'POST /hr/me/notes',
+  'PUT /hr/me/notes/:noteId',
+  'DELETE /hr/me/notes/:noteId',
+];
 
 /** Pages reload and drafts save by themselves: the same person doing the same again soon is one entry. */
 export const ONE_ENTRY_MINUTES = 30;

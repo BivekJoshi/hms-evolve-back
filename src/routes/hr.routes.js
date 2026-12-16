@@ -6,13 +6,16 @@ import { receiveDocument } from '../middleware/upload.js';
 
 /** The people who work in a verified hospital. Mounted at /api/hospital/hr, behind its guards. */
 const router = Router();
-for (const name of ['staffId', 'leaveTypeId', 'leaveId', 'shiftId', 'attendanceId', 'payrollId', 'salaryPaymentId', 'staffPaperId']) router.param(name, idParam);
+for (const name of ['staffId', 'leaveTypeId', 'leaveId', 'shiftId', 'attendanceId', 'payrollId', 'salaryPaymentId', 'staffPaperId', 'noteId']) router.param(name, idParam);
 
 // A person's own work, whatever their role
 router.get('/me', hr.getMine);
 router.post('/me/clock', hr.pressClock);
 router.post('/me/leave', hr.askLeave);
 router.post('/me/leave/:leaveId/cancel', hr.cancelMyLeave);
+router.post('/me/notes', hr.postNote);
+router.put('/me/notes/:noteId', hr.putNote);
+router.delete('/me/notes/:noteId', hr.dropNote);
 router.get('/leave-types', hr.getLeaveTypes);
 
 // Jobs and salaries
