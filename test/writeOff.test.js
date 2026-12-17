@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import prisma from '../src/lib/prisma.js';
 import { localDay } from '../src/utils/localTime.js';
-import { newDoctor, newHospital, newPatient, newStaff, PASSWORD, startApp, stopApp } from './helpers.js';
+import { HERE, newDoctor, newHospital, newPatient, newStaff, PASSWORD, startApp, stopApp } from './helpers.js';
 
 before(startApp);
 after(stopApp);
@@ -118,7 +118,7 @@ test('going on in spite of a warning: a pharmacist looks at it again', async () 
   const { admin, hospitalId, pharmacist, desk, medicine, sell } = await newShelf();
   const doctor = await newDoctor(admin, { name: 'Dr Rai' });
   const patient = await newPatient(desk, { name: 'Mina' });
-  const { appointment } = await desk.post('/hospital/appointments/walk-in', { patientId: patient.id, doctorId: doctor.id });
+  const { appointment } = await desk.post('/hospital/appointments/walk-in', { ...HERE, patientId: patient.id, doctorId: doctor.id });
   const path = `/hospital/appointments/${appointment.id}`;
   await doctor.me.post(`${path}/allergies`, { substance: 'Paracetamol', reaction: 'Itching' });
   await doctor.me.put(`${path}/consultation`, { diagnosis: 'Fever', medicines: [{ medicineId: medicine.id, name: 'Paracetamol 500 mg', quantity: 2 }], warningReason: 'Mild, years ago', finish: true });

@@ -24,15 +24,24 @@ import { answerReferral, cancelReferral, listColleagues, listReferrals, refer } 
 import { addWound, addWoundCheck, closeWound, readWoundPhoto } from '../../services/hospital/wound.service.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 
-/** A patient's record. Every change answers with all of it, as this person may see it. */
+/**
+ * A patient's record. Every change answers with all of it, as this person may see it: null
+ * when the change itself closed it to them, such as a referral they said no to.
+ */
 
 const patientId = (req) => Number(req.params.patientId);
+
+const recordNow = (user, id) =>
+  openRecord(user, id).catch((error) => {
+    if (error.statusCode === 404) return null;
+    throw error;
+  });
 
 /** `change(user, patientId, …ids named in the address, body, file)` */
 const answer = (status, message, change, ...ids) =>
   asyncHandler(async (req, res) => {
     await change(req.user, patientId(req), ...ids.map((name) => Number(req.params[name])), req.body || {}, req.file);
-    res.status(status).json({ success: true, message, record: await openRecord(req.user, patientId(req)) });
+    res.status(status).json({ success: true, message, record: await recordNow(req.user, patientId(req)) });
   });
 
 const file = (read, ...ids) =>

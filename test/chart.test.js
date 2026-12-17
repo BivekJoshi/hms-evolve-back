@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import prisma from '../src/lib/prisma.js';
 import { localDay } from '../src/utils/localTime.js';
-import { newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
+import { HERE, newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
 
 /** The sections of a patient's page: what is written there lands in the right place, counts once, and reaches only who may see it. */
 
@@ -39,7 +39,7 @@ after(stopApp);
 
 async function seen(values) {
   const patient = await newPatient(desk, { dateOfBirth: '1980-05-01', ...values });
-  const { appointment } = await desk.post('/hospital/appointments/walk-in', { patientId: patient.id, doctorId: doctor.id });
+  const { appointment } = await desk.post('/hospital/appointments/walk-in', { ...HERE, patientId: patient.id, doctorId: doctor.id });
   return { patient, path: `/hospital/records/${patient.id}`, appointment };
 }
 const admit = async (patientId) => (await desk.post('/hospital/admissions', { patientId, doctorId: doctor.id, bedId: beds.shift() })).admission.id;

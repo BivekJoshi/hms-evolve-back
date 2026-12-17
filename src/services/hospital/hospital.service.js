@@ -3,6 +3,7 @@ import prisma from '../../lib/prisma.js';
 import { hospitalPlanSelect, publicHospitalSelect, sessionUserSelect } from '../../lib/selects.js';
 import { slugsFor } from '../../utils/siteAddress.js';
 import { toPlan } from '../platform/plan.service.js';
+import { firstHome } from './sitePage.service.js';
 
 export const hasHospital = async () => (await prisma.hospital.count({ take: 1 })) > 0;
 
@@ -15,8 +16,8 @@ async function findFreeSlug(tx, name) {
 
 /**
  * Self-signup: a hospital (PENDING_KYB), its empty KYB dossier, the accounts its
- * books start with and its first ADMIN, in one transaction so there is never a
- * hospital without an admin.
+ * books start with, the front page of its web page and its first ADMIN, in one
+ * transaction so there is never a hospital without an admin.
  * The dossier starts with what signup already knows, so nobody types it twice.
  */
 async function createHospital({ hospitalName, hospitalPhone, adminName, email, hashedPassword }) {
@@ -27,6 +28,7 @@ async function createHospital({ hospitalName, hospitalPhone, adminName, email, h
         slug: await findFreeSlug(tx, hospitalName),
         phone: hospitalPhone,
         accounts: { create: ACCOUNTS },
+        sitePages: { create: firstHome() },
         kyb: {
           create: {
             legalName: hospitalName,
@@ -64,14 +66,39 @@ export async function registerHospital(values, tries = 3) {
   }
 }
 
-/** What the hospital dashboard shows. Only reachable once the hospital is ACTIVE. */
+const inUse = { where: { isActive: true } };
+const setupCounts = { departments: inUse, services: inUse, labTests: inUse, imagingStudies: inUse, medicines: inUse };
+
+/**
+ * What the hospital dashboard shows. Only reachable once the hospital is ACTIVE.
+ * `setup` is what a hospital puts in before its first patients, in the order that makes
+ * sense, each with whether there is any of it yet. Not every hospital needs all of it.
+ */
 export async function getHospitalOverview(hospitalId) {
-  const [hospital, staffCount] = await Promise.all([
+  const [{ _count: count, website, ...hospital }, staffCount, doctorsWithHours, beds] = await Promise.all([
     prisma.hospital.findUnique({
       where: { id: hospitalId },
-      select: { ...publicHospitalSelect, ...hospitalPlanSelect },
+      select: { ...publicHospitalSelect, ...hospitalPlanSelect, website: { select: { hospitalId: true } }, _count: { select: setupCounts } },
     }),
     prisma.user.count({ where: { hospitalId } }),
+    prisma.doctorHours.count({ where: { doctor: { user: { hospitalId, isActive: true } } }, take: 1 }),
+    prisma.bed.count({ where: { isActive: true, ward: { hospitalId, isActive: true } }, take: 1 }),
   ]);
-  return { hospital: { ...hospital, plan: toPlan(hospital.plan) }, staffCount };
+  const done = {
+    DEPARTMENTS: count.departments > 0,
+    STAFF: staffCount > 1,
+    DOCTORS: doctorsWithHours > 0,
+    PRICES: count.services > 0,
+    WARDS: beds > 0,
+    LAB: count.labTests > 0,
+    IMAGING: count.imagingStudies > 0,
+    MEDICINES: count.medicines > 0,
+    LOGO: Boolean(hospital.logoAt),
+    WEBSITE: Boolean(website),
+  };
+  return {
+    hospital: { ...hospital, plan: toPlan(hospital.plan) },
+    staffCount,
+    setup: Object.entries(done).map(([key, isDone]) => ({ key, isDone })),
+  };
 }

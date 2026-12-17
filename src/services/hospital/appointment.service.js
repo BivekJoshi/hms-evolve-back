@@ -4,13 +4,15 @@ import { appointmentSelect } from '../../lib/selects.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { calculateBill } from '../../utils/billMath.js';
 import { newBookingCode } from '../../utils/bookingCode.js';
-import { fromDateColumn, isDay, localDay, onDay } from '../../utils/localTime.js';
+import { betweenDays, fromDateColumn, isDay, localDay, onDay } from '../../utils/localTime.js';
 import { paginate } from '../../utils/pagination.js';
-import { isId, readId, readMoment, readText } from '../../utils/readBody.js';
+import { moveDay } from '../../utils/payMath.js';
+import { isId, readId, readMoment, readText, saidAnyway } from '../../utils/readBody.js';
 import { findDoctor } from './doctor.service.js';
-import { getPatient } from './patient.service.js';
-import { settleBooking } from './patientBooking.service.js';
-import { freeSlots } from './slot.service.js';
+import { notify } from './notice.service.js';
+import { getPatient, searchPatients } from './patient.service.js';
+import { assertAlive, assertNotBooked, settleBooking, settleMove } from './patientBooking.service.js';
+import { freeSlots, markAway } from './slot.service.js';
 
 /**
  * Appointments: booking, moving, and how each one ends. Arriving at the hospital
@@ -28,11 +30,14 @@ function testProgress(orders) {
   return has('DONE') ? 'READY' : null;
 }
 
+/** Whether the patient can still be checked in: booked, or late on the day somebody marked them as not having come. */
+export const canStillCome = ({ status, startsAt }) => status === 'BOOKED' || (status === 'NO_SHOW' && localDay(startsAt) === localDay());
+
 /** Everything the ticket shows, so no screen needs a second request for it. */
 export function toAppointment({ patient, doctor, paidBill, hospital, consultation, labOrders, imagingOrders, ...appointment }) {
   const consultationFee = Number(doctor.doctorProfile?.consultationFee ?? 0);
   // Patients pay before they are seen: until then there is no check-in.
-  const paymentDue = appointment.status === 'BOOKED' && !paidBill && consultationFee > 0;
+  const paymentDue = canStillCome(appointment) && !paidBill && consultationFee > 0;
   return {
     ...appointment,
     consultationFee,
@@ -69,40 +74,47 @@ export const wrongStatus = (appointment) =>
 export async function findAppointment(user, by, message = 'Appointment not found') {
   const appointment = await prisma.appointment.findFirst({ where: { ...visibleTo(user), ...by }, select: appointmentSelect });
   if (!appointment) throw ApiError.notFound(message);
-  return toAppointment(appointment);
+  const [shown] = await markAway([toAppointment(appointment)]);
+  return shown;
 }
 
+/** How many visits of the last month are still open although their day is over: nobody said how they ended. */
+const countLeftOpen = async (filter, today) => {
+  const groups = await prisma.appointment.groupBy({ by: ['status'], where: { AND: [filter, { status: { in: ['BOOKED', 'CHECKED_IN'] }, startsAt: betweenDays(moveDay(today, -30), moveDay(today, -1)) }] }, _count: { _all: true } });
+  return Object.fromEntries(groups.map((group) => [group.status, group._count._all]));
+};
+
 /**
- * Appointments by day, doctor, patient and status, with how many there are in
- * each status. People waiting come in token order; a patient's history is
- * newest first.
+ * Appointments by day (or from `day` to `toDay`), doctor, patient and status, with how many
+ * there are in each status. People waiting on one day come in token order; a patient's history is
+ * newest first. With today's, `leftOpen` counts those of earlier days that nobody has ended.
  */
 export async function listAppointments(user, query) {
   const doctorId = Number(query.doctorId);
   const patientId = Number(query.patientId);
   const status = Object.hasOwn(AppointmentStatus, query.status ?? '') ? query.status : null;
-  const filter = {
-    AND: [visibleTo(user), isId(doctorId) ? { doctorId } : {}],
-    ...(isId(patientId) ? { patientId } : {}),
-    ...(isDay(query.day) ? { startsAt: onDay(query.day) } : {}),
-  };
+  const mine = { AND: [visibleTo(user), isId(doctorId) ? { doctorId } : {}], patient: searchPatients(query), ...(isId(patientId) ? { patientId } : {}) };
+  const isSpan = isDay(query.day) && isDay(query.toDay);
+  const filter = { ...mine, ...(isDay(query.day) ? { startsAt: isSpan ? betweenDays(query.day, query.toDay) : onDay(query.day) } : {}) };
   const where = { ...filter, ...(status ? { status } : {}) };
 
   let order = [{ startsAt: 'asc' }];
-  if (status === 'CHECKED_IN') order = [{ tokenNo: 'asc' }, { checkedInAt: 'asc' }];
+  if (status === 'CHECKED_IN' && !isSpan) order = [{ tokenNo: 'asc' }, { checkedInAt: 'asc' }];
   else if (isId(patientId)) order = [{ startsAt: 'desc' }];
 
-  const [page, groups] = await Promise.all([
+  const [page, groups, leftOpen] = await Promise.all([
     paginate(query, {
       count: () => prisma.appointment.count({ where }),
       find: (range) => prisma.appointment.findMany({ where, ...range, select: appointmentSelect, orderBy: [...order, { id: 'asc' }] }),
     }),
     prisma.appointment.groupBy({ by: ['status'], where: filter, _count: { _all: true } }),
+    query.day === localDay() ? countLeftOpen(mine, query.day) : {},
   ]);
   return {
     ...page,
-    rows: page.rows.map(toAppointment),
+    rows: await markAway(page.rows.map(toAppointment)),
     counts: Object.fromEntries(groups.map((group) => [group.status, group._count._all])),
+    leftOpen,
   };
 }
 
@@ -160,6 +172,7 @@ export async function bookAppointment(user, body) {
   const { doctor, columns } = await readBooking(user, body);
   const slot = await readFreeSlot(doctor, body);
   const appointment = await writeToTimetable(doctor.id, async (tx) => {
+    await assertNotBooked(tx, { ...columns, ...slot }, saidAnyway(body, 'ALREADY_BOOKED'));
     const created = await tx.appointment.create({ data: { ...columns, ...slot }, select: appointmentSelect });
     await settleBooking(tx, { id: created.id, ...columns });
     return created;
@@ -180,52 +193,72 @@ async function change(user, id, { from, data, write = (update) => update(prisma)
 }
 
 /** A paid visit can move to another doctor only if it costs the same. */
-async function assertSameFee(billId, doctor) {
+export async function assertSameFee(billId, doctor) {
   const paid = await prisma.billLine.findFirst({ where: { billId, kind: 'CONSULTATION' }, select: { unitPrice: true } });
   if (Number(paid?.unitPrice) !== doctor.consultationFee) {
-    throw ApiError.conflict(`${doctor.name} has a different fee from the one paid. Refund the payment first, then move the appointment.`, {
+    throw ApiError.conflict(`${doctor.name} has a different fee from the one paid. An accountant or admin has to give the payment back first, then the appointment can be moved.`, {
       code: 'FEE_DIFFERS',
     });
   }
 }
 
-/** Move a booking to another free time, with the same doctor or another. The ticket's code stays. */
+const MOVABLE = ['BOOKED', 'NO_SHOW'];
+
+/**
+ * Move a booking to another free time, with the same doctor or another. The ticket's code
+ * stays. One who didn't come can get another time too, and keeps what they have paid.
+ */
 export async function rescheduleAppointment(user, id, body) {
   const current = await findAppointment(user, { id });
-  if (current.status !== 'BOOKED') throw wrongStatus(current);
+  if (!MOVABLE.includes(current.status)) throw wrongStatus(current);
 
   const doctor = await findDoctor(user.hospitalId, body.doctorId ? readId(body.doctorId, 'Choose a doctor') : current.doctor.id);
   if (current.paidBill && doctor.id !== current.doctor.id) await assertSameFee(current.paidBill.id, doctor);
   const slot = await readFreeSlot(doctor, body, { exceptId: id });
   const data = {
     ...slot,
+    status: 'BOOKED',
     doctorId: doctor.id,
     ...(doctor.id === current.doctor.id ? {} : { departmentId: doctor.department?.id ?? null }),
   };
-  return change(user, id, { from: ['BOOKED'], data, write: (update) => writeToTimetable(doctor.id, update) });
+  const write = (update) =>
+    writeToTimetable(doctor.id, async (tx) => {
+      const moved = await update(tx);
+      if (doctor.id === current.doctor.id) await assertAlive(tx, current.patient.id);
+      else if (moved.count) await settleMove(tx, { id, patientId: current.patient.id, doctorId: doctor.id });
+      return moved;
+    });
+  return change(user, id, { from: MOVABLE, data, write });
 }
 
-/**
- * End an appointment from outside the visit. Not once the doctor has begun
- * writing: then the visit ends when the doctor finishes it. Locking the
- * appointment first makes a doctor saving at this moment, and this, take turns.
- */
+/** Refuse once the doctor has begun writing. Locking the appointment makes a doctor saving at this moment, and this, take turns. */
+export async function assertNotStarted(tx, id) {
+  await tx.$queryRaw`SELECT id FROM appointments WHERE id = ${id} FOR UPDATE`;
+  if (await tx.consultation.count({ where: { appointmentId: id, finishedAt: null } })) {
+    throw ApiError.conflict('The doctor has started this visit and will finish it.', { code: 'VISIT_STARTED' });
+  }
+}
+
+/** End an appointment from outside the visit. Once the doctor has begun writing, it ends when they finish it. */
 async function endWithoutVisit(user, id, { from, data }) {
   const write = (update) =>
     prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM appointments WHERE id = ${id} FOR UPDATE`;
-      if (await tx.consultation.count({ where: { appointmentId: id, finishedAt: null } })) {
-        throw ApiError.conflict('The doctor has started this visit and will finish it.', { code: 'VISIT_STARTED' });
-      }
+      await assertNotStarted(tx, id);
       return update(tx);
     });
   await findAppointment(user, { id });
   return change(user, id, { from, data, write });
 }
 
-export function cancelAppointment(user, id, body) {
+/** Tell those who can give the fee back that a paid visit won't happen. */
+export const tellOfRefund = (user, patientName, { id, billNo }) =>
+  notify(user, { roles: ['ACCOUNTANT', 'ADMIN'], text: `The visit of ${patientName} was cancelled. Bill ${billNo} was paid, so the fee may have to be given back.`, page: 'BILL', targetId: id });
+
+export async function cancelAppointment(user, id, body) {
   const cancelReason = readText(body, 'reason', 'Reason', { maxLength: 255 });
-  return endWithoutVisit(user, id, { from: ['BOOKED', 'CHECKED_IN'], data: { status: 'CANCELLED', cancelReason } });
+  const cancelled = await endWithoutVisit(user, id, { from: ['BOOKED', 'CHECKED_IN'], data: { status: 'CANCELLED', cancelReason } });
+  if (cancelled.paidBill) await tellOfRefund(user, cancelled.patient.name, cancelled.paidBill);
+  return cancelled;
 }
 
 /** Seen, for a visit whose notes are not kept here. A doctor who writes them finishes the consultation instead. */

@@ -129,10 +129,12 @@ export async function closedThrough(db, hospitalId) {
 }
 
 /**
- * Refuse to date something on a day that is closed. Inside the transaction that
- * writes it: the hospital is locked against a closing at the same moment.
+ * Refuse to date something on a day that is closed, or before the books begin, where it would
+ * never be counted. Inside the transaction that writes it: the hospital is locked against a
+ * closing at the same moment.
  */
 export async function assertBooksOpen(tx, hospitalId, day) {
+  if (day < BEGINNING) throw ApiError.badRequest('Check the date: the books begin in the year 2000');
   await tx.$queryRaw`SELECT id FROM hospitals WHERE id = ${hospitalId} FOR SHARE`;
   const closed = await closedThrough(tx, hospitalId);
   if (closed && day <= closed) {

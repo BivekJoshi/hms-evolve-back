@@ -4,6 +4,7 @@ import { atMinute, betweenDays, daysBetween, fromDateColumn, isDay, localDay, sa
 import { paginate } from '../../utils/pagination.js';
 import { leaveDaysWithin, moveDay } from '../../utils/payMath.js';
 import { readDay, readFlag, readId, readText, readWholeNumber } from '../../utils/readBody.js';
+import { tellOfAbsence } from './doctor.service.js';
 import { notify } from './notice.service.js';
 
 /** Days away: the kinds of leave, asking, deciding, and what is left. Years are counted from January to December. */
@@ -137,9 +138,10 @@ async function closeCalendar(tx, leaveId) {
   await tx.doctorTimeOff.create({ data: { doctorId: leave.userId, startsAt, endsAt, reason: leave.leaveType.name, leaveId } });
 }
 
-/** What is already planned for someone while they are away, so that it can be moved. */
-async function plannedDuring({ userId, fromDay, toDay }) {
+/** What is already planned for someone while they are away, so that it can be moved. The desk hears of a doctor's patients. */
+async function plannedDuring(user, { userId, fromDay, toDay, isHalfDay, person }) {
   const { gte: from, lt: to } = betweenDays(fromDay, toDay);
+  if (!isHalfDay && person.role === 'DOCTOR') await tellOfAbsence(user, { id: userId, name: person.name }, { startsAt: from, endsAt: to });
   const during = { startsAt: { lt: to }, endsAt: { gt: from } };
   const [appointments, shifts] = await Promise.all([
     prisma.appointment.count({ where: { doctorId: userId, status: 'BOOKED', ...during } }),
@@ -175,7 +177,7 @@ export async function askLeave(hospitalId, userId, body, { approvedBy } = {}) {
     });
     const leave = await readOne(id);
     if (!approvedBy) await notify({ id: userId, hospitalId }, { roles: ['ADMIN'], text: `${leave.person.name} asks for leave ${sayDays(leave)}`, page: 'LEAVE' });
-    return { leave, planned: approvedBy ? await plannedDuring(leave) : undefined };
+    return { leave, planned: approvedBy ? await plannedDuring({ id: approvedBy, hospitalId }, leave) : undefined };
   } catch (error) {
     if (error.code === 'P2002') {
       const same = await prisma.leave.findFirst({ where: { hospitalId, requestKey: data.requestKey, userId }, select: { id: true } });
@@ -200,7 +202,7 @@ export async function decideLeave(user, id, body) {
   });
   const decided = await readOne(id);
   await notify(user, { to: [leave.userId], text: `Your leave ${sayDays(decided)} was ${approve ? 'approved' : 'refused'}`, page: 'MY_WORK' });
-  return { leave: decided, planned: approve ? await plannedDuring(decided) : undefined };
+  return { leave: decided, planned: approve ? await plannedDuring(user, decided) : undefined };
 }
 
 /** Take leave back. People can do it themselves until it begins; an admin, at any time. */

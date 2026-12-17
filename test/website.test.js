@@ -8,7 +8,7 @@ import { env } from '../src/config/env.js';
 import prisma from '../src/lib/prisma.js';
 import { localDay } from '../src/utils/localTime.js';
 import { isSlug, slugOfHost, slugsFor } from '../src/utils/siteAddress.js';
-import { browser, newDoctor, newHospital, newStaff, newSuperAdmin, PASSWORD, startApp, stopApp } from './helpers.js';
+import { arrive, browser, newAdmin, newDoctor, newHospital, newStaff, newSuperAdmin, PASSWORD, startApp, stopApp } from './helpers.js';
 
 before(startApp);
 after(stopApp);
@@ -24,13 +24,12 @@ const form = (bytes) => {
 };
 const first = (names, number) => Array.from({ length: number }, () => names.next().value);
 
-/** A published page, with the form filled in. */
+/** A hospital with its web page, and the form filled in. */
 async function newSite(values = {}) {
   const hospital = await newHospital();
   const { website } = await hospital.admin.get('/hospital/website');
   const page = { ...website, headline: 'Care in Butwal', ...values };
   await hospital.admin.put('/hospital/website', page);
-  await hospital.admin.patch('/hospital/website', { isPublished: true });
   return { ...hospital, page, slug: page.slug };
 }
 
@@ -74,26 +73,81 @@ test('the admin may choose another address: free, writable and not one of ours',
   assert.equal((await admin.get('/auth/check-auth')).hospital.slug, 'butwal-care');
 });
 
-test('until it is published, the address shows only the name', async () => {
-  const { admin, hospitalId } = await newHospital();
-  const { website } = await admin.get('/hospital/website');
-  assert.equal(website.isPublished, false);
-  await admin.put('/hospital/website', { ...website, headline: 'Not yet' });
-  const { site } = await siteOf(website.slug);
-  assert.deepEqual(Object.keys(site), ['name', 'logoAt', 'look', 'page']);
-  assert.deepEqual(Object.keys(site.look), ['design', 'color', 'accent', 'themeMode'], 'where staff sign in');
-  assert.equal(site.page, null);
-  assert.equal((await admin.get('/hospital/website/preview')).site.page.headline, 'Not yet');
+test('once the hospital is verified its page is there, before anyone wrote a word', async () => {
+  const { me, signup } = await newAdmin();
+  const { id, slug } = signup.hospital;
+  const pageNow = async () => (await siteOf(slug)).site.page;
+  const is = (status) => prisma.hospital.update({ where: { id }, data: { status, phone: '071-540000' } });
+  const isClosed = async (why) => {
+    assert.equal(await pageNow(), null, why);
+    for (const path of ['/news', '/cover']) assert.equal((await siteOf(slug + path)).status, 404, `${why}: ${path}`);
+    assert.equal((await browser().post(`/sites/${slug}/messages`, {})).status, 404, why);
+  };
+  await isClosed('registered');
+  await is('KYB_SUBMITTED');
+  await isClosed('being checked');
 
-  await admin.patch('/hospital/website', { isPublished: true });
-  assert.equal((await siteOf(website.slug)).site.page.headline, 'Not yet');
-  await prisma.hospital.update({ where: { id: hospitalId }, data: { status: 'SUSPENDED' } });
-  assert.equal((await siteOf(website.slug)).site.page, null);
+  await is('ACTIVE');
+  await prisma.hospitalKyb.update({ where: { hospitalId: id }, data: { hospitalType: 'SPECIALTY', street: 'Ward 4', city: 'Bhaktapur' } });
+  await arrive(me);
+  await me.post('/hospital/departments', { name: 'Eye' });
+  await newDoctor(me, { name: 'Dr Anil' });
+  const page = await pageNow();
+  assert.deepEqual([page.headline, page.intro, page.phone, page.address, page.departments], [null, 'Specialty hospital in Bhaktapur', '071-540000', 'Ward 4, Bhaktapur', ['Eye']]);
+  assert.deepEqual(page.sections.map((section) => section.title), ['What to bring', 'How a visit works']);
+  assert.deepEqual([page.doctors, page.today.turns, page.takesMessages], [[], [], false], 'people only once the admin says so');
+  assert.equal(page.isListed, false, 'and so do search engines');
+  assert.equal((await browser().post(`/sites/${slug}/messages`, { name: 'Maya', phone: '9800000000', text: 'Hello' })).status, 409);
+
+  // Saving something else changes none of that
+  await me.put('/hospital/website/look', { design: 'NIGHT', color: '#0B5D4B', accent: '#D9930D', themeMode: 'LIGHT' });
+  const looked = await pageNow();
+  assert.deepEqual([looked.doctors, looked.isListed], [[], false]);
+  const { website } = await me.get('/hospital/website');
+  assert.deepEqual([website.isPublished, website.showDoctors, website.isListed, website.intro, website.address], [true, false, false, null, null]);
+  await me.put('/hospital/website', { ...website, intro: 'For eyes', address: 'Opposite the bus park', showDoctors: true, isListed: true });
+  const after = await pageNow();
+  assert.deepEqual([after.intro, after.address, after.doctors.map((doctor) => doctor.name), after.isListed], ['For eyes', 'Opposite the bus park', ['Dr Anil'], true]);
+
+  // Suspended, there is something to hide: the news page opens until then, and so does the picture
+  await me.put('/hospital/website/cover', form(PNG));
+  const cover = () => fetch(`http://localhost:${port()}/api/sites/${slug}/cover`);
+  assert.deepEqual([(await siteOf(`${slug}/news`)).status, (await cover()).status], [200, 200]);
+  await is('SUSPENDED');
+  await isClosed('suspended');
   assert.equal((await siteOf('no-such-hospital')).status, 404);
 });
 
+test('taken offline, the address shows only the name and where staff sign in', async () => {
+  const { admin, slug } = await newSite();
+  const offline = await admin.patch('/hospital/website', { isPublished: false });
+  assert.deepEqual([offline.message, offline.website.isPublished], ['Your web page is offline', false]);
+  const { site } = await siteOf(slug);
+  assert.deepEqual(Object.keys(site), ['name', 'logoAt', 'look', 'page']);
+  assert.deepEqual(Object.keys(site.look), ['design', 'color', 'accent', 'themeMode'], 'where staff sign in');
+  assert.equal(site.page, null);
+  assert.equal((await siteOf(`${slug}/news`)).status, 404);
+  assert.equal((await admin.get('/hospital/website/preview')).site.page.headline, 'Care in Butwal');
+
+  assert.equal((await admin.patch('/hospital/website', { isPublished: true })).message, 'Your web page is online');
+  assert.equal((await siteOf(slug)).site.page.headline, 'Care in Butwal');
+});
+
+test('on a hospital’s own server the page waits until the admin puts it online', async () => {
+  const { admin, slug } = await newSite();
+  env.singleHospital = true;
+  try {
+    assert.equal((await siteOf(slug)).site.page, null);
+    assert.equal((await admin.get('/hospital/website')).website.isPublished, false);
+    await admin.patch('/hospital/website', { isPublished: true });
+    assert.equal((await siteOf(slug)).site.page.headline, 'Care in Butwal');
+  } finally {
+    env.singleHospital = false;
+  }
+});
+
 test('visitors see what is meant for them and nothing else', async () => {
-  const { admin, hospitalId, page, slug } = await newSite({ about: 'Since 2040.\n\nTwo wards.', emergencyPhone: '102', email: 'Info@Care.test' });
+  const { admin, hospitalId, page, slug } = await newSite({ about: 'Since 2040.\n\nTwo wards.', emergencyPhone: '102', email: 'Info@Care.test', showDoctors: true });
   await prisma.hospitalKyb.update({ where: { hospitalId }, data: { panVat: 'PRIVATE-PAN', email: 'private@owner.test' } });
   const { department } = await admin.post('/hospital/departments', { name: 'Eye' });
   const closed = await admin.post('/hospital/departments', { name: 'Closed one' });
@@ -111,6 +165,26 @@ test('visitors see what is meant for them and nothing else', async () => {
   // Away all day: not among those who see patients today
   await admin.post(`/hospital/doctors/${doctor.id}/time-off`, { startsAt: `${localDay()}T00:00:00+05:45`, endsAt: `${localDay()}T23:59:00+05:45`, reason: 'PRIVATE' });
   assert.deepEqual((await siteOf(slug)).site.page.today.turns, []);
+  await prisma.doctorTimeOff.deleteMany({ where: { doctorId: doctor.id } });
+
+  // Away for a part of it: the rest of the turn stays
+  const at = (time) => new Date(`${localDay()}T${time}:00+05:45`);
+  const isAway = (rows) => prisma.doctorTimeOff.createMany({ data: rows.map(([from, to]) => ({ doctorId: doctor.id, startsAt: at(from), endsAt: at(to) })) });
+  const turns = async () => (await siteOf(slug)).site.page.today.turns.map(({ start, end }) => `${start}-${end}`);
+  for (const [rows, left] of [
+    [[['10:00', '14:00']], ['09:00-10:00']],
+    [[['09:30', '10:00']], ['09:00-09:30', '10:00-11:00']],
+    [[['08:00', '10:00'], ['10:00', '12:00']], []],
+    [[['09:15', '10:00'], ['09:45', '10:30']], ['09:00-09:15', '10:30-11:00']],
+    [[['11:00', '12:00']], ['09:00-11:00']],
+  ]) {
+    await isAway(rows);
+    assert.deepEqual(await turns(), left, JSON.stringify(rows));
+    await prisma.doctorTimeOff.deleteMany({ where: { doctorId: doctor.id } });
+  }
+
+  for (const wrong of ['call us', '12', '१']) assert.equal((await admin.put('/hospital/website', { ...page, emergencyPhone: wrong })).status, 400, wrong);
+  for (const right of ['102', '०७१-५४०००० (day and night)']) assert.equal((await admin.put('/hospital/website', { ...page, emergencyPhone: right })).status, 200, right);
 
   await admin.put('/hospital/website', { ...page, showDoctors: false, showDepartments: false });
   const { page: without } = (await siteOf(slug)).site;

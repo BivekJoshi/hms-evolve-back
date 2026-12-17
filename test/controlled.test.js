@@ -2,7 +2,7 @@ import './env.js';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import prisma from '../src/lib/prisma.js';
-import { newDoctor, newHospital, newPatient, newStaff, PASSWORD, startApp, stopApp, writeOff } from './helpers.js';
+import { HERE, newDoctor, newHospital, newPatient, newStaff, PASSWORD, startApp, stopApp, writeOff } from './helpers.js';
 
 before(startApp);
 after(stopApp);
@@ -24,7 +24,7 @@ async function newPharmacy({ isOn = true } = {}) {
   const morphine = await add();
   await receive(morphine.id, 50);
   const patient = await newPatient(desk, { name: 'In Pain' });
-  const { appointment } = await desk.post('/hospital/appointments/walk-in', { patientId: patient.id, doctorId: doctor.id });
+  const { appointment } = await desk.post('/hospital/appointments/walk-in', { ...HERE, patientId: patient.id, doctorId: doctor.id });
   const prescribe = async (medicines) => {
     const { visit } = await doctor.me.put(`/hospital/appointments/${appointment.id}/consultation`, { diagnosis: 'Pain', medicines, finish: true });
     const { prescription } = await pharmacist.get(`/hospital/pharmacy/prescriptions/${visit.consultation.id}`);

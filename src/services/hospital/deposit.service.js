@@ -5,6 +5,7 @@ import { paginate } from '../../utils/pagination.js';
 import { readMethod } from '../../utils/paymentMethod.js';
 import { isId, readPrice, readText } from '../../utils/readBody.js';
 import { readLetterhead } from './letterhead.service.js';
+import { searchPatients } from './patient.service.js';
 
 /**
  * Money a patient pays in advance: when admitted, or for treatment later on.
@@ -218,14 +219,7 @@ export async function listDeposits(user, query) {
   const search = query.search?.toString().trim();
   const held = { hospitalId: user.hospitalId, OR: POTS.map((pot) => ({ [COLUMNS[pot]]: { gt: 0 } })) };
   const where = search
-    ? {
-        hospitalId: user.hospitalId,
-        OR: [
-          { name: { contains: search, mode: 'insensitive' } },
-          { phone: { contains: search } },
-          ...(isId(Number(search)) ? [{ patientNo: Number(search) }] : []),
-        ],
-      }
+    ? { hospitalId: user.hospitalId, ...searchPatients(query) }
     : held;
   const [page, sums] = await Promise.all([
     paginate(query, {

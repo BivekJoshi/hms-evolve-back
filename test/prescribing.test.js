@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test';
 import prisma from '../src/lib/prisma.js';
 import { isStillTaken } from '../src/utils/doseTimes.js';
 import { describeMedicine, inCommon, isAllergicTo, isCalled } from '../src/utils/medicineMatch.js';
-import { newDoctor, newHospital, newPatient, newStaff, PASSWORD, startApp, stopApp } from './helpers.js';
+import { HERE, newDoctor, newHospital, newPatient, newStaff, PASSWORD, startApp, stopApp } from './helpers.js';
 
 before(startApp);
 after(stopApp);
@@ -18,7 +18,7 @@ async function newClinic() {
   const { me: pharmacist, id: pharmacistId } = await newStaff(admin, 'PHARMACIST', 'Nabin');
   const doctor = await newDoctor(admin);
   const patient = await newPatient(desk);
-  const visit = async (who = patient) => `/hospital/appointments/${(await desk.post('/hospital/appointments/walk-in', { patientId: who.id, doctorId: doctor.id })).appointment.id}`;
+  const visit = async (who = patient) => `/hospital/appointments/${(await desk.post('/hospital/appointments/walk-in', { ...HERE, patientId: who.id, doctorId: doctor.id })).appointment.id}`;
   const list = async (values) => (await pharmacist.post('/hospital/pharmacy/medicines', { strength: '', form: 'TABLET', price: 1, saleRule: 'ANYONE', ...values })).medicine;
   const check = async (path, names) => (await doctor.me.post(`${path}/check-medicines`, { medicines: names.map((name) => (typeof name === 'string' ? { name } : name)) })).warnings;
   const finish = (path, medicines, more) => doctor.me.put(`${path}/consultation`, { diagnosis: 'x', medicines, finish: true, ...more });

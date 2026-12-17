@@ -14,8 +14,9 @@ export const getOneDoctor = asyncHandler(async (req, res) => {
 });
 
 export const editDoctor = asyncHandler(async (req, res) => {
-  const doctor = await updateDoctor(req.hospital.id, doctorId(req), req.body || {});
-  res.status(200).json({ success: true, message: `${doctor.name} saved`, doctor });
+  const { doctor, outsideHours } = await updateDoctor(req.user, doctorId(req), req.body || {});
+  const left = outsideHours ? `. ${outsideHours === 1 ? '1 booked appointment is' : `${outsideHours} booked appointments are`} outside the new hours, and the front desk has been told.` : '';
+  res.status(200).json({ success: true, message: `${doctor.name} saved${left}`, doctor, outsideHours });
 });
 
 /** GET /doctors/:doctorId/slots?day=2026-12-15 — the free times that day, those taken, and why when none is free. */
@@ -27,7 +28,7 @@ export const getSlots = asyncHandler(async (req, res) => {
 });
 
 export const addDoctorTimeOff = asyncHandler(async (req, res) => {
-  const { doctor, bookedDuring } = await addTimeOff(req.hospital.id, doctorId(req), req.body || {});
+  const { doctor, bookedDuring } = await addTimeOff(req.user, doctorId(req), req.body || {});
   res.status(201).json({ success: true, message: 'Time off added', doctor, bookedDuring });
 });
 

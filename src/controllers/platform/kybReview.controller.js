@@ -1,6 +1,7 @@
 import { findDocumentFile } from '../../services/hospital/kyb.service.js';
 import {
   approveKyb,
+  correctHospital,
   getKybReview,
   listKybQueue,
   rejectKyb,
@@ -25,6 +26,11 @@ export const approve = asyncHandler(async (req, res) => {
 export const reject = asyncHandler(async (req, res) => {
   const kyb = await rejectKyb(req.params.hospitalId, req.body?.reason, req.userId);
   res.status(200).json({ success: true, message: `Sent back to ${kyb.hospital.name} for changes`, kyb });
+});
+
+export const correct = asyncHandler(async (req, res) => {
+  const kyb = await correctHospital(req.params.hospitalId, req.body || {}, req.userId);
+  res.status(200).json({ success: true, message: `The details of ${kyb.hospital.name} are corrected`, kyb });
 });
 
 export const viewDocument = asyncHandler(async (req, res) => {

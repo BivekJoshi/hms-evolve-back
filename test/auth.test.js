@@ -41,7 +41,9 @@ test('signup refuses bad input and a taken email', async () => {
   const { email } = await newAdmin();
   const valid = { hospitalName: 'X', name: 'Y', email, password: PASSWORD };
   assert.equal((await browser().post('/auth/signup', { ...valid, email: email.toUpperCase() })).status, 409);
-  assert.equal((await browser().post('/auth/signup', { ...valid, email: 'nope' })).status, 400);
+  for (const notOne of ['nope', 'a,b@hospital.test', 'x;someone@else.test', 'asha(home)@hospital.test']) {
+    assert.equal((await browser().post('/auth/signup', { ...valid, email: notOne })).status, 400, `${notOne}: the mail would go elsewhere`);
+  }
   assert.equal((await browser().post('/auth/signup', { ...valid, password: 'short' })).status, 400);
   assert.equal((await browser().post('/auth/signup', { ...valid, name: { a: 1 } })).status, 400);
 });

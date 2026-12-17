@@ -17,7 +17,7 @@ import taskRoutes from '../src/routes/task.routes.js';
 import theatreRoutes from '../src/routes/theatre.routes.js';
 import websiteRoutes from '../src/routes/website.routes.js';
 import { localDay } from '../src/utils/localTime.js';
-import { browser, newDoctor, newHospital, newPatient, newStaff, newSuperAdmin, startApp, stopApp } from './helpers.js';
+import { browser, HERE, newDoctor, newHospital, newPatient, newStaff, newSuperAdmin, startApp, stopApp } from './helpers.js';
 
 /**
  * Many hospitals share one server. Here one of them tries every address there is
@@ -78,7 +78,7 @@ async function fullHospital(mark) {
   await must(desk.post(`/hospital/patients/${patient.id}/insurance/${insurances[0].id}/card`, photo()));
   await must(desk.post(`/hospital/deposits/${patient.id}`, cash({ treatment: 1000 })));
 
-  const arrive = async (patientId) => (await must(desk.post('/hospital/appointments/walk-in', { patientId, doctorId: doctor.id }))).appointment;
+  const arrive = async (patientId) => (await must(desk.post('/hospital/appointments/walk-in', { ...HERE, patientId, doctorId: doctor.id }))).appointment;
   const visit = await arrive(patient.id);
   const path = `/hospital/appointments/${visit.id}`;
   await must(DOCTOR.post(`${path}/vitals`, { pulse: 70 }));
@@ -149,7 +149,7 @@ async function fullHospital(mark) {
   // What stays true from one visit to the next, and a colleague to refer to
   const colleague = await newDoctor(admin, { name: `${mark} colleague` });
   const onRecord = async (what, body) => (await must(DOCTOR.post(`/hospital/records/${patient.id}/${what}`, body))).record;
-  const { contacts } = await onRecord('contacts', { name: mark, relation: 'Mother', phone: mark });
+  const { contacts } = await onRecord('contacts', { name: mark, relation: 'Mother', phone: '9841000001' });
   await must(desk.put(`/hospital/records/${patient.id}/photo`, photo()));
   const { health: { doctorsElsewhere } } = await onRecord('doctors', { name: mark, treats: 'Heart', place: mark });
   const { papers } = await onRecord('papers', photo(null, { kind: 'OTHER', title: mark }));
@@ -236,7 +236,7 @@ const BODIES = {
   'PUT /records/:patientId/photo': () => photo(),
   'PUT /records/:patientId/doctors/:elsewhereId': () => ({ name: 'Mine', treats: 'Mine' }),
   'PUT /hr/me/notes/:noteId': () => ({ text: 'Mine' }),
-  'PUT /records/:patientId/contacts/:contactId': () => ({ name: 'Mine', relation: 'Mine', phone: '1' }),
+  'PUT /records/:patientId/contacts/:contactId': () => ({ name: 'Mine', relation: 'Mine', phone: '9841000002' }),
   'POST /records/:patientId/vaccinations/:vaccinationId/remove': () => ({ reason: 'Mine' }),
   'POST /records/:patientId/wounds/:woundId/close': () => ({ closedAs: 'HEALED' }),
   'POST /records/:patientId/readings/:vitalsId/correct': () => ({ pulse: 70, reason: 'Mine' }),
@@ -462,7 +462,7 @@ test('no hospital address opens for a platform admin or someone signed out', asy
 const USES = [
   ['RECEPTIONIST', 'POST /appointments', ['patientId', 'doctorId'], (ids) => ({ patientId: ids.patientId, doctorId: ids.doctorId, startsAt: at('09:00') })],
   ['RECEPTIONIST', 'POST /appointments/:bookedId/reschedule', ['doctorId'], (ids) => ({ doctorId: ids.doctorId, startsAt: at('10:30') })],
-  ['RECEPTIONIST', 'POST /appointments/walk-in', ['walkInPatientId', 'doctorId'], (ids) => ({ patientId: ids.walkInPatientId, doctorId: ids.doctorId })],
+  ['RECEPTIONIST', 'POST /appointments/walk-in', ['walkInPatientId', 'doctorId'], (ids) => ({ ...HERE, patientId: ids.walkInPatientId, doctorId: ids.doctorId })],
   ['ADMIN', 'PUT /doctors/:doctorId', ['departmentId'], (ids) => ({ slotMinutes: 15, hours: [], departmentId: ids.departmentId })],
   ['DOCTOR', 'POST /records/:patientId/referrals', ['colleagueId'], (ids) => ({ toDoctorId: ids.colleagueId, reason: 'x', summary: 'x', requestKey: key() })],
   ['DOCTOR', 'POST /tasks', ['patientId', 'staffId'], (ids) => ({ title: 'x', assigneeId: ids.staffId, patientId: ids.patientId, requestKey: key() })],

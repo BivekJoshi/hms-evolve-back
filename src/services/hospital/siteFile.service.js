@@ -1,4 +1,4 @@
-import { keepDocument, siteFiles, sniffDocument } from '../../lib/documentFile.js';
+import { keepDocument, keptDocument, siteFiles, sniffDocument } from '../../lib/documentFile.js';
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { readText } from '../../utils/readBody.js';
@@ -76,5 +76,5 @@ export async function removeFile(hospitalId, id) {
 export async function openFile(hospitalId, key) {
   const file = await prisma.siteFile.findFirst({ where: { hospitalId, fileKey: `${hospitalId}/${key}` }, select: { fileKey: true, mimeType: true, name: true } });
   if (!file) throw ApiError.notFound('There is no such file');
-  return { path: siteFiles.pathOf(file.fileKey), mimeType: file.mimeType, fileName: file.name };
+  return keptDocument(siteFiles, { ...file, title: file.name });
 }

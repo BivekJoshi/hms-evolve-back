@@ -8,7 +8,7 @@ import { paginate } from '../../utils/pagination.js';
 import { isId, readId, readText } from '../../utils/readBody.js';
 import { getBill, issueBill, oncePerPayment, prepareBill, startBill } from './bill.service.js';
 import { letterheadSelect, toLetterhead } from './letterhead.service.js';
-import { getPatient } from './patient.service.js';
+import { getPatient, searchPatients } from './patient.service.js';
 import { addCharges, assertAccountOpen, assertAdmitted, cancelCharges, currentStaySelect, lockStay, whereNow } from './stayAccount.service.js';
 
 /**
@@ -102,18 +102,7 @@ export async function getImagingOrder(user, id) {
 /** Orders by status and patient. Open ones: urgent first, then whoever has waited longest. Finished ones: latest first. */
 export async function listImagingOrders(user, query) {
   const status = Object.hasOwn(ImagingStatus, query.status ?? '') ? query.status : null;
-  const search = query.search?.toString().trim();
-  const number = Number(search);
-  const where = {
-    hospitalId: user.hospitalId,
-    ...(search
-      ? {
-          patient: {
-            OR: [{ name: { contains: search, mode: 'insensitive' } }, { phone: { contains: search } }, ...(isId(number) ? [{ patientNo: number }] : [])],
-          },
-        }
-      : {}),
-  };
+  const where = { hospitalId: user.hospitalId, patient: searchPatients(query) };
   const shown = { ...where, ...(status ? { status } : {}) };
 
   const [page, groups] = await Promise.all([

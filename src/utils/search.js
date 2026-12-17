@@ -1,0 +1,23 @@
+/** What people type into a search box, as the database can look for it. */
+
+const NEPALI_ZERO = 0x0966;
+
+/** With Nepali digits written as ordinary ones. */
+export const toPlainDigits = (text) => text.replace(/[०-९]/g, (digit) => String(digit.codePointAt(0) - NEPALI_ZERO));
+
+/** The words of it. `%`, `_` and `\` mean something to the database, so they are marked as ordinary letters. */
+export const searchWords = (text) => text.split(/\s+/).filter(Boolean).map((word) => word.replace(/[\\%_]/g, '\\$&'));
+
+const NUMBER_ONLY = /^[+\d\s().-]+$/;
+
+/**
+ * A phone number in the one form it is kept in: its digits, without the country code of
+ * Nepal. Another country's number keeps its "+". Null when there is more in it than a number.
+ */
+export function toPhone(text) {
+  const typed = toPlainDigits(text).trim();
+  if (!NUMBER_ONLY.test(typed)) return null;
+  const digits = typed.replace(/(?!^\+)\D/g, '');
+  // After the country code a landline has lost the 0 in front: +977 1 441 2345 is 01 441 2345.
+  return digits.replace(/^(?:\+|00)?977(\d{8,10})$/, (all, rest) => (rest.length === 8 ? `0${rest}` : rest));
+}

@@ -1,7 +1,7 @@
 import './env.js';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { browser, newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
+import { browser, HERE, newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
 
 before(startApp);
 after(stopApp);
@@ -13,7 +13,7 @@ async function newQueue(count = 3) {
   const visits = [];
   for (let i = 0; i < count; i += 1) {
     const patient = await newPatient(desk, { name: `Private name ${i}` });
-    visits.push((await desk.post('/hospital/appointments/walk-in', { patientId: patient.id, doctorId: doctor.id, reason: 'Private reason' })).appointment);
+    visits.push((await desk.post('/hospital/appointments/walk-in', { ...HERE, patientId: patient.id, doctorId: doctor.id, reason: 'Private reason' })).appointment);
   }
   return { admin, desk, doctor, visits };
 }

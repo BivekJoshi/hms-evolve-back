@@ -1,6 +1,7 @@
 import prisma from '../../lib/prisma.js';
 import { publicUserSelect } from '../../lib/selects.js';
 import { ApiError } from '../../utils/ApiError.js';
+import { localDay, onDay, toDateColumn } from '../../utils/localTime.js';
 import { paginate } from '../../utils/pagination.js';
 import { hashPassword } from '../../utils/password.js';
 import { assertPasswordRules } from '../../utils/passwordRules.js';
@@ -70,17 +71,16 @@ export async function createStaff(hospitalId, body) {
   });
 }
 
-/** Patients are still coming: their appointments have to be moved or cancelled first. */
+/** Patients are still coming, or waiting at the door: they have to be seen, moved or cancelled first. */
 async function assertNoUpcoming(doctor) {
-  const upcoming = await prisma.appointment.count({
-    where: { doctorId: doctor.id, status: 'BOOKED', startsAt: { gt: new Date() } },
-  });
-  if (upcoming) {
-    throw ApiError.conflict(
-      `${doctor.name} has ${upcoming} upcoming ${upcoming === 1 ? 'appointment' : 'appointments'}. Reschedule or cancel ${upcoming === 1 ? 'it' : 'them'} first.`,
-      { code: 'HAS_APPOINTMENTS' },
-    );
-  }
+  const today = localDay();
+  const [booked, waiting] = await Promise.all([
+    prisma.appointment.count({ where: { doctorId: doctor.id, status: 'BOOKED', startsAt: { gte: onDay(today).gte } } }),
+    prisma.appointment.count({ where: { doctorId: doctor.id, status: 'CHECKED_IN', tokenDay: toDateColumn(today) } }),
+  ]);
+  if (!booked && !waiting) return;
+  const open = [waiting && `${waiting} waiting now`, booked && `${booked} still to come`].filter(Boolean).join(' and ');
+  throw ApiError.conflict(`${doctor.name} has appointments open: ${open}. See, move or cancel them first.`, { code: 'HAS_APPOINTMENTS' });
 }
 
 /** Edit an account. Fields left out stay as they are. A new password or switching it off ends its sign-ins. */

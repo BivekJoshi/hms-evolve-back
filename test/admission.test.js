@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import prisma from '../src/lib/prisma.js';
 import { bedDays } from '../src/utils/bedDays.js';
-import { newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
+import { HERE, newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
 
 before(startApp);
 after(stopApp);
@@ -89,7 +89,7 @@ test('wards: set up by the admin, and a bed with a patient stays on', async () =
 
 test('a doctor asks for a bed, the desk gives one and takes a deposit', async () => {
   const { desk, doctor, doctorId, patient, general, admit } = await newWard();
-  const { appointment } = await desk.post('/hospital/appointments/walk-in', { patientId: patient.id, doctorId });
+  const { appointment } = await desk.post('/hospital/appointments/walk-in', { ...HERE, patientId: patient.id, doctorId });
   const ask = () => doctor.post(`/hospital/appointments/${appointment.id}/admission`, { note: 'Near the nurses' });
   const { visit } = await ask();
   assert.equal(visit.admission.status, 'REQUESTED');
@@ -228,7 +228,7 @@ test('the whole stay: rounds, medicines, tests and services go on one bill, less
     assert.ok([404, 409].includes((await who.post(`${stay.path}/${path}`, body)).status), path);
   }
   // Coming back later is a new stay, and the doctor sees how the last one ended.
-  const { appointment } = await desk.post('/hospital/appointments/walk-in', { patientId: patient.id, doctorId: stay.doctor.id });
+  const { appointment } = await desk.post('/hospital/appointments/walk-in', { ...HERE, patientId: patient.id, doctorId: stay.doctor.id });
   const { visit } = await doctor.get(`/hospital/appointments/${appointment.id}/visit`);
   assert.deepEqual(visit.history.map((note) => [note.kind, note.diagnosis]), [['DISCHARGE', 'Pneumonia, better'], ['DISCHARGE', 'Pneumonia, better']]);
   assert.equal((await admin.get('/hospital/admissions?status=DISCHARGED')).total, 1);
@@ -271,7 +271,7 @@ test('medicines come back: off the account, on the shelf, and the prescription i
 
 test('not admitted: medicines and tests are paid for at once; admitted since, they can go on the stay', async () => {
   const { desk, doctor, doctorId, pharmacist, patient, blood, medicine, admitted } = await newWard();
-  const { appointment } = await desk.post('/hospital/appointments/walk-in', { patientId: patient.id, doctorId });
+  const { appointment } = await desk.post('/hospital/appointments/walk-in', { ...HERE, patientId: patient.id, doctorId });
   const { visit } = await doctor.post(`/hospital/appointments/${appointment.id}/lab-orders`, { testIds: [blood.id] });
   const order = `/hospital/lab/orders/${visit.labOrders[0].id}`;
   assert.equal((await desk.post(`${order}/put-on-stay`)).code, 'NOT_ADMITTED');
@@ -369,7 +369,7 @@ test('the database has the last word', async () => {
   await assert.rejects(prisma.admissionCharge.updateMany({ where: { admissionId: stay.id }, data: { quantity: 9 } }));
   await assert.rejects(prisma.admissionCharge.deleteMany({ where: { admissionId: stay.id } }));
   // Readings can be taken outside a visit and a stay, but never belong to both.
-  const { appointment } = await desk.post('/hospital/appointments/walk-in', { patientId: stay.patient.id, doctorId: stay.doctor.id });
+  const { appointment } = await desk.post('/hospital/appointments/walk-in', { ...HERE, patientId: stay.patient.id, doctorId: stay.doctor.id });
   const readings = { hospitalId: other.hospitalId, patientId: other.patientId, recordedById: other.doctorId, pulse: 80 };
   await assert.rejects(prisma.vitalSigns.create({ data: { ...readings, admissionId: stay.id, appointmentId: appointment.id } }), /vital_signs_belong/);
 });

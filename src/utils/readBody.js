@@ -1,5 +1,6 @@
 import { ApiError } from './ApiError.js';
 import { isDay, localDay } from './localTime.js';
+import { toPhone } from './search.js';
 
 /** Reading request bodies: each reader returns a clean value or throws a 400 that names the field. */
 
@@ -8,7 +9,8 @@ const MAX_ID = 2_147_483_647; // PostgreSQL INTEGER
 /** Whether a number can be a record's id. */
 export const isId = (value) => Number.isInteger(value) && value > 0 && value <= MAX_ID;
 
-export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** One plain address. With a comma, semicolon or bracket in it, the mail would go to somebody else. */
+export const EMAIL_PATTERN = /^[^\s@,;:<>()[\]"\\]+@[^\s@,;:<>()[\]"\\]+\.[^\s@,;:<>()[\]"\\]+$/;
 
 /** Trimmed text, or null when blank. */
 export function readText(body, field, label, { maxLength, required = false }) {
@@ -28,6 +30,18 @@ export function readEmail(body, field = 'email') {
   if (!EMAIL_PATTERN.test(value)) throw ApiError.badRequest('Enter a valid email address');
   return value;
 }
+
+/** One phone number, or several with a comma between them, each in the form it is kept in. Null when blank. */
+export function readPhone(body, { required = false } = {}) {
+  const typed = readText(body, 'phone', 'Phone number', { maxLength: 50, required });
+  if (!typed) return null;
+  const numbers = typed.split(/[,;/]/).filter((part) => part.trim()).map(toPhone);
+  if (!numbers.length || numbers.some((number) => !/^\+?\d{7,15}$/.test(number))) throw ApiError.badRequest('Enter the phone number in digits, such as 9841234567');
+  return numbers.join(', ');
+}
+
+/** Whether somebody was asked about `code`, the reason of an earlier refusal, and said to go on all the same. */
+export const saidAnyway = (body, code) => Array.isArray(body.anyway) && body.anyway.includes(code);
 
 export function readWholeNumber(raw, label, { min, max }) {
   const value = Number(raw);

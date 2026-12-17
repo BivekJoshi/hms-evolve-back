@@ -8,7 +8,7 @@ import {
 } from '../../lib/selects.js';
 import { kybFiles, sniffDocument } from '../../lib/documentFile.js';
 import { ApiError } from '../../utils/ApiError.js';
-import { EMAIL_PATTERN, isId } from '../../utils/readBody.js';
+import { EMAIL_PATTERN, isId, readText } from '../../utils/readBody.js';
 import { toPlan } from '../platform/plan.service.js';
 
 /**
@@ -83,16 +83,18 @@ function missingDocuments(documents) {
 
 /**
  * The dossier as the client reads it: what is filled in, what is missing, the
- * files, the bank accounts and the chosen plan. `subscription` is the
- * hospital's `{ plan, billingCycle }` (hospitalPlanSelect). The plan lives on
- * the hospital, not the dossier, because it outlasts verification.
+ * files, the bank accounts and the chosen plan. The last argument is what lives on
+ * the hospital, not the dossier, because it outlasts verification: the name and
+ * phone number people see, and the plan (hospitalPlanSelect).
  */
-export function shapeKyb(kyb, documents, bankAccounts, { plan = null, billingCycle = 'MONTHLY' } = {}) {
+export function shapeKyb(kyb, documents, bankAccounts, { name, phone = null, plan = null, billingCycle = 'MONTHLY' } = {}) {
   const missing = missingFields(kyb);
   if (!plan) missing.push({ field: 'plan', label: 'Subscription plan' });
 
   return {
     ...kyb,
+    hospitalName: name,
+    hospitalPhone: phone,
     documents,
     bankAccounts,
     plan: toPlan(plan),
@@ -104,7 +106,7 @@ export function shapeKyb(kyb, documents, bankAccounts, { plan = null, billingCyc
 }
 
 async function loadKyb(hospitalId) {
-  const [kyb, documents, bankAccounts, subscription] = await Promise.all([
+  const [kyb, documents, bankAccounts, hospital] = await Promise.all([
     prisma.hospitalKyb.upsert({
       // Created at signup; upsert covers a hospital made some other way.
       where: { hospitalId },
@@ -121,9 +123,9 @@ async function loadKyb(hospitalId) {
       select: publicBankAccountSelect,
       orderBy: bankAccountOrder,
     }),
-    prisma.hospital.findUnique({ where: { id: hospitalId }, select: hospitalPlanSelect }),
+    prisma.hospital.findUnique({ where: { id: hospitalId }, select: { name: true, phone: true, ...hospitalPlanSelect } }),
   ]);
-  return { kyb, documents, bankAccounts, subscription };
+  return { kyb, documents, bankAccounts, hospital };
 }
 
 /** The first change to a fresh dossier moves it to IN_PROGRESS. */
@@ -147,8 +149,8 @@ function assertEditable(kyb) {
 }
 
 export async function getKyb(hospitalId) {
-  const { kyb, documents, bankAccounts, subscription } = await loadKyb(hospitalId);
-  return shapeKyb(kyb, documents, bankAccounts, subscription);
+  const { kyb, documents, bankAccounts, hospital } = await loadKyb(hospitalId);
+  return shapeKyb(kyb, documents, bankAccounts, hospital);
 }
 
 /** Turn the request body into column values, refusing anything malformed. */
@@ -194,18 +196,45 @@ function readKybBody(body) {
   return data;
 }
 
+/** The name and phone number people see, as typed at signup or put right here. A hospital is never without a name. */
+function readPublicDetails(body) {
+  return {
+    ...(body.hospitalName !== undefined && { name: readText(body, 'hospitalName', 'Hospital name', { maxLength: 255, required: true }) }),
+    ...(body.hospitalPhone !== undefined && { phone: readText(body, 'hospitalPhone', 'Phone number for patients', { maxLength: 50 }) }),
+  };
+}
+
+const store = (hospitalId, kyb, hospital) =>
+  prisma.$transaction([
+    prisma.hospitalKyb.update({ where: { hospitalId }, data: kyb }),
+    prisma.hospital.update({ where: { id: hospitalId }, data: hospital }),
+  ]);
+
 /** Save wizard progress. Any subset of fields; only while the dossier is editable. */
 export async function saveKyb(hospitalId, body = {}) {
   const { kyb: existing } = await loadKyb(hospitalId);
   assertEditable(existing);
 
   const data = readKybBody(body);
+  const hospital = readPublicDetails(body);
   // A dossier sent back keeps its REJECTED status (and the reason) until it is
   // resubmitted, so the hospital can still read what to fix.
   if (existing.status === 'NOT_STARTED') data.status = 'IN_PROGRESS';
 
-  await prisma.hospitalKyb.update({ where: { hospitalId }, data });
+  await store(hospitalId, data, hospital);
   return getKyb(hospitalId);
+}
+
+/** What stands on a hospital's papers and web page. */
+const PRINTED = ['hospitalName', 'hospitalType', 'panVat', 'street', 'city'];
+
+/** Put any of that right after the hospital was verified, which only the platform may do (kybReview.service.js). Nothing of it may go missing. */
+export async function correctPrinted(hospitalId, body) {
+  const given = Object.fromEntries(PRINTED.filter((field) => body[field] !== undefined).map((field) => [field, body[field]]));
+  const data = readKybBody(given);
+  const empty = Object.keys(data).find((field) => !data[field]);
+  if (empty) throw ApiError.badRequest(`${FIELD_LABELS[empty]} is required`);
+  await store(hospitalId, data, readPublicDetails(given));
 }
 
 /**
@@ -250,7 +279,7 @@ export async function submitKyb(hospitalId) {
  * switch to one. After approval, a plan change is a billing matter, not KYB.
  */
 export async function choosePlan(hospitalId, body = {}) {
-  const { kyb, subscription } = await loadKyb(hospitalId);
+  const { kyb, hospital } = await loadKyb(hospitalId);
   assertEditable(kyb);
 
   const planId = Number(body.planId);
@@ -265,7 +294,7 @@ export async function choosePlan(hospitalId, body = {}) {
     where: { id: planId },
     select: { id: true, name: true, isActive: true, priceYearly: true },
   });
-  const keepingCurrent = subscription?.plan?.id === planId;
+  const keepingCurrent = hospital?.plan?.id === planId;
   if (!plan || (!plan.isActive && !keepingCurrent)) {
     throw ApiError.badRequest('That plan is no longer offered. Choose another.', { code: 'PLAN_UNAVAILABLE' });
   }

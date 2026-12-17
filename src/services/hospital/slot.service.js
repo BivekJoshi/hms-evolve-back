@@ -1,15 +1,50 @@
 import prisma from '../../lib/prisma.js';
-import { atMinute, toMinutes, weekdayOf } from '../../utils/localTime.js';
+import { atMinute, localDay, sayTime, toMinutes, weekdayOf } from '../../utils/localTime.js';
 
 /** Appointment times, worked out from a doctor's weekly hours when asked for. They are not stored. */
+
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 const overlaps = (slot, busy) => slot.startsAt < busy.endsAt && slot.endsAt > busy.startsAt;
 
 const isAway = (doctorId, startsAt, endsAt) => ({ doctorId, startsAt: { lt: endsAt }, endsAt: { gt: startsAt } });
 
+export const sayAway = ({ name }) => `${name} is away right now.`;
+
 /** Whether the doctor has time off at this moment. */
 export const isOffNow = async (doctorId, now = new Date()) =>
   (await prisma.doctorTimeOff.count({ where: isAway(doctorId, now, now) })) > 0;
+
+/** Appointments (or anything with a `doctor` and `startsAt`), each with `doctorAway`: whether it falls in the doctor's time off. */
+export async function markAway(rows) {
+  const coming = rows.filter(({ status, startsAt }) => status === 'BOOKED' && startsAt > new Date(Date.now() - 24 * 60 * 60 * 1000));
+  if (!coming.length) return rows.map((row) => ({ ...row, doctorAway: false }));
+  const times = coming.map(({ startsAt }) => startsAt.getTime());
+  const timeOff = await prisma.doctorTimeOff.findMany({
+    where: { doctorId: { in: coming.map(({ doctor }) => doctor.id) }, startsAt: { lte: new Date(Math.max(...times)) }, endsAt: { gt: new Date(Math.min(...times)) } },
+    select: { doctorId: true, startsAt: true, endsAt: true },
+  });
+  return rows.map((row) => ({ ...row, doctorAway: coming.includes(row) && timeOff.some((off) => off.doctorId === row.doctor.id && off.startsAt <= row.startsAt && off.endsAt > row.startsAt) }));
+}
+
+/** Why a doctor doesn't see anybody any more today, by the weekly hours, or null. One without hours works by token numbers only. */
+export function whyNotIn({ name, hours }, now = new Date()) {
+  if (!hours.length) return null;
+  const day = localDay(now);
+  const today = hours.filter(({ weekday }) => weekday === weekdayOf(day));
+  if (!today.length) return `${name} doesn't see patients on ${DAY_NAMES[weekdayOf(day)]}s.`;
+  const ends = atMinute(day, Math.max(...today.map(({ end }) => toMinutes(end))));
+  return ends <= now ? `${name}'s hours for today ended at ${sayTime(ends)}.` : null;
+}
+
+/** Doctors, each with `isAway` for time off now, and `notIn`: why somebody who comes without a booking won't be seen today, or null. */
+export async function markNotIn(doctors, now = new Date()) {
+  const off = await prisma.doctorTimeOff.findMany({ where: isAway({ in: doctors.map(({ id }) => id) }, now, now), select: { doctorId: true } });
+  return doctors.map((doctor) => {
+    const isOff = off.some(({ doctorId }) => doctorId === doctor.id);
+    return { ...doctor, isAway: isOff, notIn: isOff ? sayAway(doctor) : whyNotIn(doctor, now) };
+  });
+}
 
 /**
  * The doctor's times that day: working hours cut into appointments, without those

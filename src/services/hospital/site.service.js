@@ -2,7 +2,7 @@ import { env } from '../../config/env.js';
 import { coverFiles, logoFiles } from '../../lib/documentFile.js';
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
-import { atMinute, localDay, toMinutes, weekdayOf } from '../../utils/localTime.js';
+import { atMinute, localDay, toMinutes, toTime, weekdayOf } from '../../utils/localTime.js';
 import { slugOfHost } from '../../utils/siteAddress.js';
 import { openLink } from '../../utils/siteLinks.js';
 import { filesOf, openSections } from '../../utils/siteSections.js';
@@ -11,21 +11,29 @@ import { letterheadSelect, toLetterhead } from './letterhead.service.js';
 import { filesById, openFile } from './siteFile.service.js';
 import { sendMessage } from './siteMessage.service.js';
 import { HOME, shownPage, shownPages } from './sitePage.service.js';
-import { shownPost, shownPosts } from './sitePost.service.js';
+import { newsPage, shownPost, shownPosts } from './sitePost.service.js';
 import { faqs, testimonials } from './websiteList.service.js';
-import { OUR_LOOK, orEmpty, siteSelect } from './website.service.js';
+import { isOnline, OUR_LOOK, orEmpty, siteSelect } from './website.service.js';
 
 /**
  * A hospital's web page as visitors see it, at the hospital's own address. Open to
  * anyone, so each field here is picked by name: nothing goes out that isn't meant to.
- * Its admin sees the same before it is published, and drafts with it.
+ * Its admin sees the same while it is offline, and drafts with it.
  */
 
 const VISITOR = { drafts: false };
 const ADMIN = { drafts: true };
 const LATEST_NEWS = 3;
 
-const pageSelect = { id: true, status: true, logoKey: true, logoType: true, ...letterheadSelect, website: { select: siteSelect } };
+const pageSelect = {
+  id: true,
+  status: true,
+  logoKey: true,
+  logoType: true,
+  ...letterheadSelect,
+  kyb: { select: { ...letterheadSelect.kyb.select, hospitalType: true } },
+  website: { select: siteSelect },
+};
 
 /** "own" on a server with one hospital, which has no name in front of its address. */
 async function findHospital(slug) {
@@ -34,25 +42,44 @@ async function findHospital(slug) {
   return hospital;
 }
 
-const isOpen = ({ status, website }) => status === 'ACTIVE' && Boolean(website?.isPublished);
+const isOpen = ({ status, website }) => status === 'ACTIVE' && isOnline(website);
 
-/** Who sees patients today, the earliest first, without those who are away then. */
+const KINDS = {
+  GENERAL: 'General hospital',
+  SPECIALTY: 'Specialty hospital',
+  TEACHING: 'Teaching hospital',
+  COMMUNITY: 'Community hospital',
+  NURSING_HOME: 'Nursing home',
+  POLYCLINIC: 'Polyclinic',
+  DIAGNOSTIC_CENTER: 'Diagnostic centre',
+};
+
+/** "General hospital in Butwal", from its verification, until the hospital writes its own words. */
+const firstIntro = (kyb) => (kyb?.hospitalType ? [KINDS[kyb.hospitalType], kyb.city && `in ${kyb.city}`].filter(Boolean).join(' ') : null);
+
+/** What is left of a turn, `[start, end]` in minutes of the day, without the times somebody is away. */
+const cutOut = (turn, away) =>
+  away.reduce((left, [from, to]) => left.flatMap(([start, end]) => [[start, Math.min(end, from)], [Math.max(start, to), end]]).filter(([start, end]) => start < end), [turn]);
+
+/** Who sees patients today, the earliest first, without the times they are away. */
 async function seenToday(doctors) {
   const day = localDay();
   const weekday = weekdayOf(day);
-  const turns = doctors.flatMap(({ id, name, department, hours }) =>
-    hours.filter((row) => row.weekday === weekday).map(({ start, end }) => ({ id, name, department: department?.name ?? null, start, end })),
-  );
-  const away = await prisma.doctorTimeOff.findMany({
-    where: { doctorId: { in: turns.map((turn) => turn.id) }, startsAt: { lt: atMinute(day, 24 * 60) }, endsAt: { gt: atMinute(day, 0) } },
+  const midnight = atMinute(day, 0);
+  const timeOff = await prisma.doctorTimeOff.findMany({
+    where: { doctorId: { in: doctors.map((doctor) => doctor.id) }, startsAt: { lt: atMinute(day, 24 * 60) }, endsAt: { gt: midnight } },
     select: { doctorId: true, startsAt: true, endsAt: true },
   });
-  const isAway = ({ id, start, end }) =>
-    away.some((off) => off.doctorId === id && off.startsAt <= atMinute(day, toMinutes(start)) && off.endsAt >= atMinute(day, toMinutes(end)));
-  return turns
-    .filter((turn) => !isAway(turn))
-    .sort((a, b) => a.start.localeCompare(b.start) || a.name.localeCompare(b.name))
-    .map(({ id, ...turn }) => turn);
+  const minuteOf = (moment) => Math.round((moment - midnight) / 60000);
+  return doctors
+    .flatMap(({ id, name, department, hours }) => {
+      const away = timeOff.filter(({ doctorId }) => doctorId === id).map(({ startsAt, endsAt }) => [minuteOf(startsAt), minuteOf(endsAt)]);
+      return hours
+        .filter((row) => row.weekday === weekday)
+        .flatMap(({ start, end }) => cutOut([toMinutes(start), toMinutes(end)], away))
+        .map(([start, end]) => ({ name, department: department?.name ?? null, start: toTime(start), end: toTime(end) }));
+    })
+    .sort((a, b) => a.start.localeCompare(b.start) || a.name.localeCompare(b.name));
 }
 
 const toDoctor = ({ name, specialty, qualification, department, hours }) => ({ name, specialty, qualification, department: department?.name ?? null, hours });
@@ -64,7 +91,7 @@ async function fillIn(hospitalId, sections, pages, view) {
   const [files, doctors, news, said] = await Promise.all([
     filesById(hospitalId, filesOf(sections)),
     has.has('DOCTORS') ? listDoctors(hospitalId, {}) : [],
-    has.has('NEWS') ? shownPosts(hospitalId, view, LATEST_NEWS) : [],
+    has.has('NEWS') ? shownPosts(hospitalId, view, { take: LATEST_NEWS }) : [],
     has.has('TESTIMONIALS') ? testimonials.list(hospitalId, { activeOnly: true }) : [],
   ]);
   return openSections(sections, {
@@ -88,19 +115,19 @@ async function readFront({ id, website, ...hospital }, view) {
     testimonials.list(id, { activeOnly: true }),
     shownPages(id, view),
     shownPage(id, HOME, view),
-    shownPosts(id, view, LATEST_NEWS),
+    shownPosts(id, view, { take: LATEST_NEWS }),
   ]);
   const addresses = addressesOf(pages);
   const menu = (links) => links && links.map((link) => openLink(link, addresses)).filter(Boolean);
   return {
     headline: page.headline,
-    intro: page.intro,
+    intro: page.intro ?? firstIntro(hospital.kyb),
     about: page.about,
     openingHours: page.openingHours,
     emergencyPhone: page.emergencyPhone,
     email: page.email,
     phone,
-    address,
+    address: page.address ?? address,
     coverAt: page.coverAt,
     searchText: page.searchText,
     isListed: page.isListed,
@@ -120,7 +147,7 @@ async function readFront({ id, website, ...hospital }, view) {
 
 const lookOf = ({ website }) => Object.fromEntries(Object.keys(OUR_LOOK).map((field) => [field, (website ?? OUR_LOOK)[field]]));
 
-/** `look` is also where staff sign in, so it is there before `page` is: that is null until the hospital publishes it. */
+/** `look` is also where staff sign in, so it is always there. `page` is null until the hospital is verified, and while it is offline. */
 const answer = (hospital, page) => ({ name: hospital.name, logoAt: hospital.logoAt, look: lookOf(hospital), page });
 
 const orGone = (found) => {
@@ -145,18 +172,18 @@ async function findOpen(slug) {
 }
 
 export const openPage = async (slug, page) => readInner((await findOpen(slug)).id, page, VISITOR);
-export const openNews = async (slug) => shownPosts((await findOpen(slug)).id, VISITOR);
+export const openNews = async (slug, page) => newsPage((await findOpen(slug)).id, VISITOR, page);
 export const openPost = async (slug, post) => orGone(await shownPost((await findOpen(slug)).id, post, VISITOR));
 export const openSiteFile = async (slug, key) => openFile((await findOpen(slug)).id, key);
 
 /** A visitor writes to the hospital, if it wants that. */
 export async function takeMessage(slug, body) {
   const { id, website } = await findOpen(slug);
-  if (!website.takesMessages) throw ApiError.conflict('This hospital takes no messages here. Please call.');
+  if (!orEmpty(website).takesMessages) throw ApiError.conflict('This hospital takes no messages here. Please call.');
   await sendMessage(id, body);
 }
 
-// The same for the hospital's admin, published or not
+// The same for the hospital's admin, online or not
 
 export async function previewSite(hospitalId) {
   const hospital = await prisma.hospital.findUnique({ where: { id: hospitalId }, select: pageSelect });
@@ -164,7 +191,7 @@ export async function previewSite(hospitalId) {
 }
 
 export const previewPage = (hospitalId, page) => readInner(hospitalId, page, ADMIN);
-export const previewNews = (hospitalId) => shownPosts(hospitalId, ADMIN);
+export const previewNews = (hospitalId, page) => newsPage(hospitalId, ADMIN, page);
 export const previewPost = async (hospitalId, post) => orGone(await shownPost(hospitalId, post, ADMIN));
 
 const logoOf = ({ logoKey, logoType }) => logoKey && { path: logoFiles.pathOf(logoKey), mimeType: logoType };
@@ -174,7 +201,7 @@ const orNothing = (picture) => {
   return picture;
 };
 
-/** The logo is also on the hospital's sign-in page, so it shows before the page is published. */
+/** The logo is also where staff sign in, so it shows without the page. */
 export const openLogo = async (slug) => orNothing(logoOf(await findHospital(slug)));
 
 export async function openCover(slug) {

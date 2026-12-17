@@ -1,6 +1,6 @@
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
-import { readText } from '../../utils/readBody.js';
+import { readPhone, readText } from '../../utils/readBody.js';
 import { findRecord } from './patientAccess.service.js';
 
 /** Whom to call about a patient. Anyone who may open the record keeps them up to date. */
@@ -8,7 +8,7 @@ import { findRecord } from './patientAccess.service.js';
 const readContact = (body) => ({
   name: readText(body, 'name', 'Name', { maxLength: 160, required: true }),
   relation: readText(body, 'relation', 'Relation', { maxLength: 60, required: true }),
-  phone: readText(body, 'phone', 'Phone number', { maxLength: 50, required: true }),
+  phone: readPhone(body, { required: true }),
   address: readText(body, 'address', 'Address', { maxLength: 255 }),
   callFirst: body.callFirst === true,
 });

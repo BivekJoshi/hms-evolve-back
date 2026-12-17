@@ -2,22 +2,33 @@ import { Prisma } from '@prisma/client';
 import prisma from '../../lib/prisma.js';
 import { patientSelect } from '../../lib/selects.js';
 import { ApiError } from '../../utils/ApiError.js';
-import { fromDateColumn, localDay, onDay, toDateColumn } from '../../utils/localTime.js';
+import { betweenDays, fromDateColumn, localDay, toDateColumn, weekdayOf } from '../../utils/localTime.js';
 import { paginate } from '../../utils/pagination.js';
 import { moveDay } from '../../utils/payMath.js';
 import { readChoice, readId, readText } from '../../utils/readBody.js';
 import { toPatient } from './patient.service.js';
+import { markAway } from './slot.service.js';
 
 /**
- * Patients to phone: booked for tomorrow, asked to come back and not booked yet, or
- * due for a vaccination. Nothing is stored until someone has called. One that got
- * through leaves the list; an unanswered call stays on it.
+ * Patients to phone: booked for the next working day, asked to come back and not booked
+ * yet, or due for a vaccination. Nothing is stored until someone has called. One that got
+ * through leaves the list; with no answer, or a wrong number, it stays on it.
  */
 
-const SETTLED = ['REACHED', 'WRONG_NUMBER', 'DECLINED'];
+const SETTLED = ['REACHED', 'DECLINED'];
+const OUTCOMES = [...SETTLED, 'WRONG_NUMBER', 'NO_ANSWER'];
+const DAYS_AHEAD = 3; // over a holiday, the day before is too late to call
 
-const notSettled = (kind, id) => Prisma.sql`
-  NOT EXISTS (SELECT 1 FROM reminder_calls call WHERE call.kind = ${kind}::"ReminderKind" AND call.source_id = ${id} AND call.outcome <> 'NO_ANSWER')`;
+/** Nobody has got through yet. For an appointment only the last days before it count: one that was moved is a new one to call about. */
+const notSettled = (kind, id, since = Prisma.empty) => Prisma.sql`
+  NOT EXISTS (SELECT 1 FROM reminder_calls call WHERE call.kind = ${kind}::"ReminderKind" AND call.source_id = ${id} AND call.outcome IN ('REACHED', 'DECLINED') ${since})`;
+
+/** The next day on which any doctor sees patients, and tomorrow if none is found soon. */
+async function nextWorkingDay(hospitalId, today) {
+  const days = await prisma.doctorHours.findMany({ where: { doctor: { user: { hospitalId, isActive: true } } }, select: { weekday: true }, distinct: ['weekday'] });
+  const coming = Array.from({ length: DAYS_AHEAD }, (_, index) => moveDay(today, index + 1));
+  return coming.find((day) => days.some(({ weekday }) => weekday === weekdayOf(day))) ?? coming[0];
+}
 
 const name = { select: { id: true, name: true } };
 const person = {
@@ -29,17 +40,18 @@ const person = {
 };
 
 const KINDS = {
-  /** Booked for tomorrow. */
+  /** Booked from tomorrow to the next working day. */
   APPOINTMENT: {
-    find: (hospitalId, today) => {
-      const { gte, lt } = onDay(moveDay(today, 1));
+    find: (hospitalId, today, workingDay) => {
+      const { gte, lt } = betweenDays(moveDay(today, 1), workingDay);
+      const since = Prisma.sql`AND call.created_at > a.starts_at - ${DAYS_AHEAD} * interval '1 day'`;
       return Prisma.sql`
         SELECT a.id, a.starts_at AS due FROM appointments a
-        WHERE a.hospital_id = ${hospitalId} AND a.status = 'BOOKED' AND a.starts_at >= ${gte} AND a.starts_at < ${lt} AND ${notSettled('APPOINTMENT', Prisma.sql`a.id`)}`;
+        WHERE a.hospital_id = ${hospitalId} AND a.status = 'BOOKED' AND a.starts_at >= ${gte} AND a.starts_at < ${lt} AND ${notSettled('APPOINTMENT', Prisma.sql`a.id`, since)}`;
     },
     read: async (where) => {
-      const rows = await prisma.appointment.findMany({ where, select: { id: true, startsAt: true, patient: person, doctor: name } });
-      return rows.map(({ startsAt, ...row }) => ({ ...row, at: startsAt }));
+      const rows = await prisma.appointment.findMany({ where, select: { id: true, status: true, startsAt: true, patient: person, doctor: name } });
+      return (await markAway(rows)).map(({ startsAt, status: _, ...row }) => ({ ...row, at: startsAt }));
     },
   },
   /** The doctor wrote down a day to come back, and the patient has no visit with them since. */
@@ -81,14 +93,15 @@ const toCall = ({ calledBy, ...call }) => ({ ...call, by: calledBy.name });
 export async function listReminders(user, query) {
   const { hospitalId } = user;
   const today = localDay();
+  const workingDay = await nextWorkingDay(hospitalId, today);
   const names = Object.keys(KINDS);
   const kind = names.includes(query.kind) ? query.kind : names[0];
   const counts = Object.fromEntries(
-    await Promise.all(names.map(async (each) => [each, (await prisma.$queryRaw`SELECT count(*)::int AS count FROM (${KINDS[each].find(hospitalId, today)}) waiting`)[0].count])),
+    await Promise.all(names.map(async (each) => [each, (await prisma.$queryRaw`SELECT count(*)::int AS count FROM (${KINDS[each].find(hospitalId, today, workingDay)}) waiting`)[0].count])),
   );
   const page = await paginate(query, {
     find: async ({ skip, take }) => {
-      const found = await prisma.$queryRaw`SELECT id FROM (${KINDS[kind].find(hospitalId, today)}) waiting ORDER BY due, id LIMIT ${take} OFFSET ${skip}`;
+      const found = await prisma.$queryRaw`SELECT id FROM (${KINDS[kind].find(hospitalId, today, workingDay)}) waiting ORDER BY due, id LIMIT ${take} OFFSET ${skip}`;
       const ids = found.map((row) => row.id);
       const [rows, calls] = await Promise.all([
         KINDS[kind].read({ id: { in: ids }, hospitalId }),
@@ -126,15 +139,16 @@ export async function recordCall(user, body) {
   const { hospitalId } = user;
   const kind = readChoice(body.kind, Object.keys(SOURCES), 'Choose what the call was about');
   const sourceId = readId(body.sourceId, 'Choose what the call was about');
-  const outcome = readChoice(body.outcome, [...SETTLED, 'NO_ANSWER'], 'Choose what came of the call');
+  const outcome = readChoice(body.outcome, OUTCOMES, 'Choose what came of the call');
   const note = readText(body, 'note', 'The note', { maxLength: 255 });
-  const source = await prisma[SOURCES[kind]].findFirst({ where: { id: sourceId, hospitalId }, select: { patientId: true, patient: { select: { id: true, name: true } } } });
+  const source = await prisma[SOURCES[kind]].findFirst({ where: { id: sourceId, hospitalId }, select: { patientId: true, patient: { select: { id: true, name: true } }, ...(kind === 'APPOINTMENT' && { startsAt: true }) } });
   if (!source) throw ApiError.notFound('This is no longer on the list');
+  const since = source.startsAt && { createdAt: { gt: new Date(source.startsAt - DAYS_AHEAD * 24 * 60 * 60 * 1000) } };
   await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM patients WHERE id = ${source.patientId} FOR NO KEY UPDATE`;
-    const settled = await tx.reminderCall.findFirst({ where: { hospitalId, kind, sourceId, outcome: { in: SETTLED } }, select: { calledBy: { select: { name: true } } } });
+    const settled = await tx.reminderCall.findFirst({ where: { hospitalId, kind, sourceId, outcome: { in: SETTLED }, ...since }, select: { calledBy: { select: { name: true } } } });
     if (settled) throw ApiError.conflict(`${settled.calledBy.name} has already called about this.`, { code: 'ALREADY_CALLED' });
     await tx.reminderCall.create({ data: { hospitalId, kind, sourceId, outcome, note, patientId: source.patientId, calledById: user.id } });
   });
-  return { patient: source.patient };
+  return { patient: source.patient, outcome };
 }

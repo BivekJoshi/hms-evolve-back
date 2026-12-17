@@ -2,8 +2,8 @@ import { Prisma } from '@prisma/client';
 import { STARTERS } from '../../config/siteStarters.js';
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
-import { isId, readText } from '../../utils/readBody.js';
-import { findSlug, gapsIn, readSections, toSlug } from '../../utils/siteSections.js';
+import { isId, readText, saidAnyway } from '../../utils/readBody.js';
+import { findSlug, gapsIn, hintsIn, readSections, toSlug } from '../../utils/siteSections.js';
 
 /**
  * The pages a hospital writes for its web page. What the admin works on is a draft;
@@ -51,14 +51,15 @@ export async function listPages(hospitalId) {
   };
 }
 
-/** The page with why it can't be published yet, if it can't, and its earlier versions. */
+/** The page with why it can't be published yet, if it can't, what visitors won't find on it, and its earlier versions. */
 export async function readPage(hospitalId, id) {
   const page = await findPage(hospitalId, id);
-  const [fileIds, versions] = await Promise.all([
+  const [fileIds, pages, versions] = await Promise.all([
     fileIdsOf(hospitalId),
+    prisma.$queryRaw`SELECT id, title, live IS NOT NULL AS "isPublished" FROM site_pages WHERE hospital_id = ${hospitalId}`,
     prisma.sitePageVersion.findMany({ where: { pageId: id }, select: { id: true, createdAt: true }, orderBy: { id: 'desc' } }),
   ]);
-  return { ...toPage(page), gaps: gapsIn(page, fileIds), versions };
+  return { ...toPage(page), gaps: gapsIn(page, fileIds), hints: hintsIn(page, pages), versions };
 }
 
 async function checkRoom(hospitalId, wanted) {
@@ -66,6 +67,13 @@ async function checkRoom(hospitalId, wanted) {
 }
 
 const isTaken = (hospitalId) => async (slug) => slug === HOME || Boolean(await prisma.sitePage.findUnique({ where: { hospitalId_slug: { hospitalId, slug } }, select: { id: true } }));
+
+/** What a new hospital's front page starts with. It is published already: visitors see it once the page opens. */
+export function firstHome() {
+  const { title, sections } = STARTERS.home;
+  const content = { title, summary: null, sections: readSections(sections({})) };
+  return { slug: HOME, ...content, live: content, publishedAt: new Date(), versions: { create: { content } } };
+}
 
 /** `{ title }`: an empty page. */
 export async function createPage(hospitalId, body) {
@@ -97,9 +105,16 @@ async function readSlug(hospitalId, { id, slug: current }, body) {
   return typed;
 }
 
+/** Two people at work on the same thing: the second hears of it before their text takes the place of the first one's. `updatedAt` is when it was last changed as they opened it. */
+export function assertSameAsOpened({ updatedAt }, body) {
+  if (!body.updatedAt || body.updatedAt === updatedAt.toISOString() || saidAnyway(body, 'CHANGED')) return;
+  throw ApiError.conflict('Somebody else has changed this since you opened it. If you save now, yours takes the place of theirs.', { code: 'CHANGED' });
+}
+
 /** `{ title, slug, summary, sections }`: the draft. The address is no part of it, and changes at once. */
 export async function savePage(hospitalId, id, body) {
   const page = await findPage(hospitalId, id);
+  assertSameAsOpened(page, body);
   const data = {
     title: readText(body, 'title', 'The title', { maxLength: 150, required: true }),
     summary: readText(body, 'summary', 'The line under the title', { maxLength: 300 }),
@@ -143,7 +158,7 @@ export async function restorePage(hospitalId, id, body) {
 
 export async function removePage(hospitalId, id) {
   const { live } = await findPage(hospitalId, id);
-  if (live) throw ApiError.conflict('Visitors can see this page. Take it off first, then delete it.', { code: 'PAGE_PUBLISHED' });
+  if (live) throw ApiError.conflict('This page is published. Take it off first, then delete it.', { code: 'PAGE_PUBLISHED' });
   await prisma.sitePage.delete({ where: { id } });
   return listPages(hospitalId);
 }

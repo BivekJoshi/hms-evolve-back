@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test';
 import prisma from '../src/lib/prisma.js';
 import { calculateBill } from '../src/utils/billMath.js';
 import { localDay } from '../src/utils/localTime.js';
-import { newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
+import { HERE, newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
 
 before(startApp);
 after(stopApp);
@@ -22,7 +22,7 @@ async function newClinic(consultationFee = 500) {
   const { me: desk } = await newStaff(admin, 'RECEPTIONIST');
   const patient = await newPatient(desk);
   const book = async (time, doctorId = doctor.id) =>
-    (await desk.post('/hospital/appointments', { patientId: patient.id, doctorId, startsAt: at(time) })).appointment;
+    (await desk.post('/hospital/appointments', { ...HERE, patientId: patient.id, doctorId, startsAt: at(time) })).appointment;
   /** Booked for this moment, so it can be checked in. Each gets its own second of the doctor's time. */
   const bookForNow = async (time) => {
     const appointment = await book(time);
@@ -109,7 +109,7 @@ test('pay before: no token until the fee is paid, and payment and check-in happe
 
   // A free doctor needs no payment.
   const free = await newDoctor(admin, {});
-  const walkIn = await desk.post('/hospital/appointments/walk-in', { patientId: done.appointment.patient.id, doctorId: free.id });
+  const walkIn = await desk.post('/hospital/appointments/walk-in', { ...HERE, patientId: done.appointment.patient.id, doctorId: free.id });
   assert.equal(walkIn.status, 201);
 });
 
@@ -124,7 +124,7 @@ test('the same payment sent twice is taken once', async () => {
   // A different payment for a fee already paid has nothing to charge.
   assert.equal((await desk.post('/hospital/bills', { appointmentId: appointment.id, ...pay(500) })).status, 400);
 
-  const walkIn = { patientId: patient.id, doctorId: doctor.id, payment: pay(500) };
+  const walkIn = { ...HERE, patientId: patient.id, doctorId: doctor.id, payment: pay(500) };
   const arrivals = await Promise.all([1, 2, 3].map(() => desk.post('/hospital/appointments/walk-in', walkIn)));
   assert.equal(new Set(arrivals.map((answer) => answer.appointment.id)).size, 1);
 
@@ -149,7 +149,7 @@ test('busy desks: every payment goes through, with no bill number repeated or sk
     ...arriving.map(({ id }) => checkIn(id, { payment: pay(100) })),
     desk.post('/hospital/bills', { appointmentId: contested, ...pay(100) }),
     ...paying.map(({ id }) => desk.post('/hospital/bills', { appointmentId: id, ...pay(100) })),
-    ...[1, 2, 3].map(() => desk.post('/hospital/appointments/walk-in', { patientId: patient.id, doctorId: doctor.id, payment: pay(100) })),
+    ...[1, 2, 3].map(() => desk.post('/hospital/appointments/walk-in', { ...HERE, patientId: patient.id, doctorId: doctor.id, payment: pay(100) })),
   ]);
   assert.ok(answers.every((answer) => answer.status < 500), JSON.stringify(answers.filter((answer) => answer.status >= 500)));
   const { rows, total } = await desk.get('/hospital/bills?pageSize=50');

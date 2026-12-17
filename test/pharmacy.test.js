@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test';
 import prisma from '../src/lib/prisma.js';
 import { calculateBill } from '../src/utils/billMath.js';
 import { localDay, toDateColumn } from '../src/utils/localTime.js';
-import { newDoctor, newHospital, newPatient, newStaff, startApp, stopApp, writeOff } from './helpers.js';
+import { HERE, newDoctor, newHospital, newPatient, newStaff, startApp, stopApp, writeOff } from './helpers.js';
 
 before(startApp);
 after(stopApp);
@@ -36,7 +36,7 @@ async function newPharmacy() {
   const available = async (id) => (await pharmacist.get(`/hospital/pharmacy/medicines/${id}`)).medicine.available;
 
   const prescribe = async (medicines) => {
-    const { appointment } = await desk.post('/hospital/appointments/walk-in', { patientId: patient.id, doctorId: doctor.id });
+    const { appointment } = await desk.post('/hospital/appointments/walk-in', { ...HERE, patientId: patient.id, doctorId: doctor.id });
     const path = `/hospital/appointments/${appointment.id}`;
     const { visit } = await doctor.me.put(`${path}/consultation`, { diagnosis: 'Secret diagnosis', complaint: 'Secret complaint', medicines, finish: true });
     const { prescription } = await pharmacist.get(`/hospital/pharmacy/prescriptions/${visit.consultation.id}`);
@@ -326,7 +326,7 @@ test("a day's queue is the day in Nepal, whatever zone the database server is in
   const { me: pharmacist } = await newStaff(admin, 'PHARMACIST');
   const finish = async (name, finishedAt) => {
     const { id: patientId } = await newPatient(desk, { name });
-    const { appointment } = await desk.post('/hospital/appointments/walk-in', { patientId, doctorId: doctor.id });
+    const { appointment } = await desk.post('/hospital/appointments/walk-in', { ...HERE, patientId, doctorId: doctor.id });
     const { id } = await prisma.consultation.create({
       data: { hospitalId, patientId, appointmentId: appointment.id, doctorId: doctor.id, medicines: { create: { position: 1, name: 'Zinc' } } },
     });

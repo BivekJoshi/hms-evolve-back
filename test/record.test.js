@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test';
 import prisma from '../src/lib/prisma.js';
 import { readPaper } from '../src/services/hospital/patientPaper.service.js';
 import { localDay } from '../src/utils/localTime.js';
-import { newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
+import { HERE, newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
 
 /** A patient's record: who sees which part, and what a referral and a death set off. */
 
@@ -39,7 +39,7 @@ after(stopApp);
 
 async function seen(by = doctor) {
   const patient = await newPatient(desk, { dateOfBirth: '1980-05-01' });
-  const { appointment } = await desk.post('/hospital/appointments/walk-in', { patientId: patient.id, doctorId: by.id });
+  const { appointment } = await desk.post('/hospital/appointments/walk-in', { ...HERE, patientId: patient.id, doctorId: by.id });
   return { patient, path: `/hospital/records/${patient.id}`, appointment };
 }
 
@@ -49,7 +49,7 @@ test('the desk sees contacts, nurses what keeps the patient safe, and only the p
   await doctor.me.post(`${path}/warnings`, { kind: 'FALLS', detail: 'Two people to stand up' });
   await nurse.me.post(`${path}/warnings`, { kind: 'NEEDS_HELP', detail: 'Wheelchair' });
   await nurse.me.post(`${path}/vaccinations`, { vaccine: 'Tetanus', givenOn: '2026-01-01', givenHere: true, nextDueOn: dayFrom(30) });
-  await desk.post(`${path}/contacts`, { name: 'Maya', relation: 'Mother', phone: '98', callFirst: true });
+  await desk.post(`${path}/contacts`, { name: 'Maya', relation: 'Mother', phone: '9841000001', callFirst: true });
 
   const forDesk = (await desk.get(path)).record;
   assert.deepEqual(forDesk.contacts.map((contact) => contact.name), ['Maya']);
@@ -81,8 +81,8 @@ test('the desk sees contacts, nurses what keeps the patient safe, and only the p
 
 test('entries are closed, not changed, and mistakes are refused in words', async () => {
   const { patient, path } = await seen();
-  const first = (await desk.post(`${path}/contacts`, { name: 'Ram', relation: 'Son', phone: '1', callFirst: true })).record.contacts[0];
-  const { contacts } = (await desk.post(`${path}/contacts`, { name: 'Sita', relation: 'Wife', phone: '2', callFirst: true })).record;
+  const first = (await desk.post(`${path}/contacts`, { name: 'Ram', relation: 'Son', phone: '9841000002', callFirst: true })).record.contacts[0];
+  const { contacts } = (await desk.post(`${path}/contacts`, { name: 'Sita', relation: 'Wife', phone: '9841000003', callFirst: true })).record;
   assert.deepEqual(contacts.map((contact) => [contact.name, contact.callFirst]), [['Sita', true], ['Ram', false]], 'one is called first');
   assert.equal((await desk.delete(`${path}/contacts/${first.id}`)).record.contacts.length, 1);
 
@@ -180,7 +180,7 @@ test('searching for a patient number puts that patient before everyone with it i
   const { patient } = await seen();
   const number = String(patient.patientNo);
   const others = [];
-  for (let i = 0; i < 3; i += 1) others.push((await newPatient(desk, { phone: `98${number}00${i}` })).id);
+  for (let i = 0; i < 3; i += 1) others.push((await newPatient(desk, { phone: `98${number}0000${i}` })).id);
   const search = (params, who = desk) => who.get(`/hospital/records?search=${number}&${params}`);
 
   assert.equal((await search('pageSize=2')).rows[0].id, patient.id);
@@ -207,7 +207,7 @@ test('the list is narrowed by who the patient is, and by when, where and by whom
   const surgeon = await inDepartment(bones);
   const sister = await newStaff(setup.admin, 'NURSE');
   const visit = async (patient, by, daysAgo = 0, reason) => {
-    const { appointment } = await front.post('/hospital/appointments/walk-in', { patientId: patient.id, doctorId: by.id, reason });
+    const { appointment } = await front.post('/hospital/appointments/walk-in', { ...HERE, patientId: patient.id, doctorId: by.id, reason });
     const startsAt = new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000);
     await prisma.appointment.update({ where: { id: appointment.id }, data: { status: 'COMPLETED', startsAt, endsAt: new Date(startsAt.getTime() + 60_000), tokenNo: null, tokenDay: null } });
     return appointment;
@@ -298,7 +298,7 @@ test('a death cancels what was still to come, and a mistake can be taken back', 
   assert.equal((await desk.get(`/hospital/appointments/${booked.id}`)).appointment.status, 'CANCELLED');
   assert.ok((await desk.get(path)).record.patient.diedAt);
   assert.equal((await desk.get(path)).record.health, null, 'the desk does not read the cause');
-  const again = { patientId: patient.id, doctorId: colleague.id, startsAt: at('10:00') };
+  const again = { ...HERE, patientId: patient.id, doctorId: colleague.id, startsAt: at('10:00') };
   assert.equal((await desk.post('/hospital/appointments', again)).code, 'PATIENT_DIED');
   assert.equal((await desk.post('/hospital/appointments/walk-in', again)).code, 'PATIENT_DIED');
 

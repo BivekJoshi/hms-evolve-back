@@ -1,8 +1,10 @@
 import { ConsentKind, DeathPlace, ProblemEnd, ResuscitationChoice, WarningKind } from '@prisma/client';
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
-import { toDateColumn } from '../../utils/localTime.js';
+import { localDay, toDateColumn } from '../../utils/localTime.js';
 import { readChoice, readComingDay, readFlag, readMoment, readPastDay, readText, readWholeNumber } from '../../utils/readBody.js';
+import { tellOfRefund } from './appointment.service.js';
+import { notify } from './notice.service.js';
 import { findRecord } from './patientAccess.service.js';
 import { dropAllergy, noteAllergy } from './vitals.service.js';
 
@@ -162,12 +164,16 @@ export async function recordDeath(user, patientId, body) {
   };
   const reason = 'The patient has died';
 
-  await prisma.$transaction(async (tx) => {
+  const { paid, waiting } = await prisma.$transaction(async (tx) => {
     // Waits for a booking being made now, and makes the next one wait (patientBooking.service.js).
     const [{ died_at: known }] = await tx.$queryRaw`SELECT died_at FROM patients WHERE id = ${patientId} FOR UPDATE`;
     if (known) throw ApiError.conflict("This patient's death is already on record.", { code: 'PATIENT_DIED' });
     await tx.death.create({ data: { ...death, ...entry(user, patientId), recordedById: user.id } });
     await tx.patient.update({ where: { id: patientId }, data: { diedAt } });
+    const open = await tx.appointment.findMany({
+      where: { patientId, OR: [{ status: 'BOOKED' }, { status: 'CHECKED_IN', tokenDay: toDateColumn(localDay()) }] },
+      select: { id: true, status: true, tokenNo: true, doctorId: true, doctor: { select: { name: true } }, paidBill: { select: { id: true, billNo: true } } },
+    });
     await tx.appointment.updateMany({ where: { patientId, status: 'BOOKED' }, data: { status: 'CANCELLED', cancelReason: reason } });
     await tx.admission.updateMany({ where: { patientId, status: 'REQUESTED' }, data: { status: 'CANCELLED', cancelReason: reason } });
     await tx.surgery.updateMany({
@@ -175,7 +181,15 @@ export async function recordDeath(user, patientId, body) {
       data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledById: user.id, cancelReason: reason },
     });
     await tx.referral.updateMany({ where: { patientId, status: { in: ['SENT', 'ACCEPTED'] }, toDoctorId: { not: null } }, data: { status: 'CANCELLED' } });
+    return { paid: open.filter(({ status, paidBill }) => status === 'BOOKED' && paidBill), waiting: open.filter(({ status }) => status === 'CHECKED_IN') };
   });
+
+  for (const { paidBill } of paid) await tellOfRefund(user, patient.name, paidBill);
+  // Not while the family waits: the number isn't called any more, and the desk ends the visit.
+  for (const { id, tokenNo, doctor, doctorId } of waiting) {
+    const text = `${patient.name} has died while waiting for ${doctor.name} with token ${tokenNo}. The number won't be called.`;
+    await notify(user, { roles: ['RECEPTIONIST'], to: [doctorId], text, page: 'APPOINTMENT', targetId: id });
+  }
 }
 
 /** Written by mistake, such as in the wrong record. What was cancelled with it has to be booked again. */

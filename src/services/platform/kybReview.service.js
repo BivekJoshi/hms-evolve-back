@@ -8,7 +8,9 @@ import {
   publicHospitalSelect,
 } from '../../lib/selects.js';
 import { ApiError } from '../../utils/ApiError.js';
-import { shapeKyb } from '../hospital/kyb.service.js';
+import { correctPrinted, shapeKyb } from '../hospital/kyb.service.js';
+import { notify } from '../hospital/notice.service.js';
+import { isOnline } from '../hospital/website.service.js';
 
 /**
  * The platform side of KYB: the review queue, and the decisions that move a
@@ -89,22 +91,27 @@ export async function getKybReview(hospitalId) {
 
   // The plan is shown with the dossier, not repeated inside `hospital`.
   const { plan, billingCycle, ...hospital } = kyb.hospital;
-  return shapeKyb({ ...kyb, hospital }, documents, bankAccounts, { plan, billingCycle });
+  return shapeKyb({ ...kyb, hospital }, documents, bankAccounts, { ...hospital, plan, billingCycle });
 }
 
-async function findSubmitted(hospitalId) {
+async function findDossier(hospitalId) {
   const kyb = await prisma.hospitalKyb.findUnique({
     where: { hospitalId: Number(hospitalId) },
     select: { hospitalId: true, status: true },
   });
   if (!kyb) throw ApiError.notFound('No verification found for this hospital');
+  return kyb;
+}
+
+async function findSubmitted(hospitalId) {
+  const kyb = await findDossier(hospitalId);
   if (kyb.status !== 'SUBMITTED') {
     throw ApiError.badRequest('Only a submitted verification can be reviewed', { code: 'KYB_NOT_SUBMITTED' });
   }
   return kyb;
 }
 
-/** Approve: dossier APPROVED and hospital ACTIVE together. */
+/** Approve: dossier APPROVED and hospital ACTIVE together. Its web page opens with that, which its admins are told. */
 export async function approveKyb(hospitalId, reviewerId) {
   const kyb = await findSubmitted(hospitalId);
 
@@ -128,6 +135,11 @@ export async function approveKyb(hospitalId, reviewerId) {
       data: { status: 'ACTIVE', activatedAt: now },
     }),
   ]);
+  await notify({ hospitalId: kyb.hospitalId, id: reviewerId }, {
+    roles: ['ADMIN'],
+    text: `Your hospital is verified. ${isOnline(null) ? 'Its web page is online now: see what it says.' : 'Its web page is ready for you to put online.'}`,
+    page: 'WEBSITE',
+  });
 
   return getKybReview(kyb.hospitalId);
 }
@@ -157,5 +169,23 @@ export async function rejectKyb(hospitalId, reason, reviewerId) {
     prisma.hospital.update({ where: { id: kyb.hospitalId }, data: { status: 'PENDING_KYB' } }),
   ]);
 
+  return getKybReview(kyb.hospitalId);
+}
+
+/**
+ * Put right what stands on a verified hospital's papers and web page: a wrong name, street
+ * or PAN. The hospital itself can't change these any more, so its admins are told.
+ */
+export async function correctHospital(hospitalId, body, reviewerId) {
+  const kyb = await findDossier(hospitalId);
+  if (kyb.status !== 'APPROVED') {
+    throw ApiError.badRequest('This hospital can still change its details itself. Send them back if something is wrong.', { code: 'KYB_NOT_APPROVED' });
+  }
+  await correctPrinted(kyb.hospitalId, body);
+  await notify({ hospitalId: kyb.hospitalId, id: reviewerId }, {
+    roles: ['ADMIN'],
+    text: 'We have corrected your hospital’s details. They stand on your papers and your web page from now on.',
+    page: 'VERIFICATION',
+  });
   return getKybReview(kyb.hospitalId);
 }

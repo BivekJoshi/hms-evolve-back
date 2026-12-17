@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import prisma from '../src/lib/prisma.js';
 import { localDay } from '../src/utils/localTime.js';
-import { newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
+import { HERE, newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
 
 before(startApp);
 after(stopApp);
@@ -20,7 +20,7 @@ async function newWard() {
   const { me: nurse } = await newStaff(admin, 'NURSE');
   const patient = await newPatient(desk);
   const arrive = async (doctorId = doctor.id, patientId = patient.id) => {
-    const { appointment } = await desk.post('/hospital/appointments/walk-in', { patientId, doctorId });
+    const { appointment } = await desk.post('/hospital/appointments/walk-in', { ...HERE, patientId, doctorId });
     return { id: appointment.id, visit: `/hospital/appointments/${appointment.id}/visit`, path: `/hospital/appointments/${appointment.id}` };
   };
   return { admin, desk, nurse, doctor, patient, arrive };

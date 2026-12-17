@@ -35,7 +35,7 @@ export async function callNext(user, body) {
     // The doctor and the desk may both press it: the second one calls the token after.
     await tx.$queryRaw`SELECT user_id FROM doctor_profiles WHERE user_id = ${doctorId} FOR UPDATE`;
     const next = await tx.appointment.findFirst({
-      where: { hospitalId: user.hospitalId, doctorId, status: 'CHECKED_IN', tokenDay: toDateColumn(localDay()), calledAt: null },
+      where: { hospitalId: user.hospitalId, doctorId, status: 'CHECKED_IN', tokenDay: toDateColumn(localDay()), calledAt: null, patient: { diedAt: null } },
       select: { id: true },
       orderBy: { tokenNo: 'asc' },
     });
@@ -72,7 +72,7 @@ export async function getBoard(code) {
   const hospital = await prisma.hospital.findFirst({ where: { boardCode: String(code), status: 'ACTIVE' }, select: { id: true, name: true } });
   if (!hospital) throw ApiError.notFound('This screen has been turned off, or its address has changed.');
   const waiting = await prisma.appointment.findMany({
-    where: { hospitalId: hospital.id, status: 'CHECKED_IN', tokenDay: toDateColumn(localDay()) },
+    where: { hospitalId: hospital.id, status: 'CHECKED_IN', tokenDay: toDateColumn(localDay()), patient: { diedAt: null } },
     select: { tokenNo: true, calledAt: true, doctorId: true, doctor: { select: { name: true, doctorProfile: { select: { room: true } } } } },
     orderBy: { tokenNo: 'asc' },
   });

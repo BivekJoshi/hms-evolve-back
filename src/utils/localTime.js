@@ -13,9 +13,9 @@ const DAY_MINUTES = 24 * 60;
 export const localDay = (date = new Date()) =>
   new Date(date.getTime() + OFFSET_MINUTES * MINUTE_MS).toISOString().slice(0, 10);
 
-/** Whether this is a real day written as "2026-12-15". */
+/** Whether this is a real day written as "2026-12-15". A year such as 0026 or 9999 is a slip of the keys. */
 export function isDay(value) {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  if (typeof value !== 'string' || !/^(1[89]|2[01])\d{2}-\d{2}-\d{2}$/.test(value)) return false;
   const date = new Date(`${value}T00:00:00Z`);
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
@@ -57,6 +57,9 @@ export const sayDay = (date) => readable.format(date);
 
 const readableTime = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kathmandu', hour: 'numeric', minute: '2-digit' });
 const readableShortDay = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kathmandu', day: 'numeric', month: 'short' });
+
+/** "10:30 AM" */
+export const sayTime = (date) => readableTime.format(date);
 
 /** "16 Dec, 10:30 AM" */
 export const sayMoment = (date) => `${readableShortDay.format(date)}, ${readableTime.format(date)}`;

@@ -17,7 +17,7 @@ export const getSitePage = asyncHandler(async (req, res) => {
 
 /** GET /api/sites/:slug/news */
 export const getSiteNews = asyncHandler(async (req, res) => {
-  res.status(200).json({ success: true, posts: await site.openNews(req.params.slug) });
+  res.status(200).json({ success: true, ...(await site.openNews(req.params.slug, req.query.page)) });
 });
 
 /** GET /api/sites/:slug/news/:post */

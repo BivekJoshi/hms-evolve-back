@@ -124,7 +124,7 @@ export const appointmentSelect = {
   tokenNo: true,
   checkedInAt: true,
   calledAt: true,
-  patient: { select: { id: true, patientNo: true, name: true, gender: true, phone: true, dateOfBirth: true } },
+  patient: { select: { id: true, patientNo: true, name: true, gender: true, phone: true, dateOfBirth: true, diedAt: true, photoAt: true } },
   doctor: { select: { id: true, name: true, doctorProfile: { select: { specialty: true, room: true, consultationFee: true } } } },
   department: { select: { id: true, name: true } },
   paidBill: { select: { id: true, billNo: true, total: true } },

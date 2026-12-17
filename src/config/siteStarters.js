@@ -1,26 +1,28 @@
 /**
- * Ready-made pages a hospital can start from. They arrive as drafts. What only the
- * hospital knows is marked ⟦like this⟧, and a page with such a mark can't be published
- * (gapsIn in utils/siteSections.js). Nothing here may promise something in the
- * hospital's name that it did not say itself.
+ * Ready-made pages a hospital can start from. Those it adds arrive as drafts. What only
+ * the hospital knows is marked ⟦like this⟧, and a page with such a mark can't be published
+ * (gapsIn in utils/siteSections.js). Nothing here may promise something in the hospital's
+ * name that it did not say itself. That goes most of all for "home": it stands on a new
+ * hospital's front page from the start, so it has to be true of every kind of hospital.
  */
 
 const CONTACT = { type: 'CONTACT', title: 'How to reach us', ground: 'TINT' };
+const WHAT_TO_BRING = { type: 'TEXT', title: 'What to bring', text: '- Old reports, X-rays and prescriptions\n- The medicines you take now\n- Your insurance card, if you have one\n- The phone number of someone we can call' };
 
 export const STARTERS = {
   home: {
     title: 'Front page',
-    about: 'Extra sections for your front page: how a visit works, and a word to patients.',
+    about: 'What to bring and how a visit works, for your front page.',
     sections: () => [
+      WHAT_TO_BRING,
       {
         type: 'STEPS',
         title: 'How a visit works',
         ground: 'TINT',
         items: [
-          { title: 'Come to the front desk', text: 'Tell us whom you want to see, or what troubles you. You get a token with your number.' },
-          { title: 'Wait for your number', text: 'It shows on the screen in the waiting room, with the room to go to.' },
-          { title: 'See the doctor', text: 'Bring old reports, and the medicines you take.' },
-          { title: 'Tests and medicines', text: 'The laboratory and the pharmacy get what the doctor ordered. You need not carry papers from desk to desk.' },
+          { title: 'Come to the front desk', text: 'Tell us whom you want to see, or what troubles you.' },
+          { title: 'See the doctor, or have your test', text: 'Say what troubles you and since when, and what you are allergic to. Ask about anything that isn’t clear.' },
+          { title: 'Before you go', text: 'Ask when to come back or when your report is ready, and whom to call if you feel worse.' },
         ],
       },
     ],
@@ -31,7 +33,6 @@ export const STARTERS = {
     sections: ({ name, city }) => [
       { type: 'TEXT', title: 'Who we are', text: `${name} has been caring for people${city ? ` in ${city}` : ''} since ⟦year⟧.\n\n⟦Two or three sentences: how the hospital began, and for whom it is there.⟧` },
       { type: 'FIGURES', title: 'The hospital in numbers', ground: 'COLOR', items: [{ value: '⟦number⟧', label: 'beds' }, { value: '⟦number⟧', label: 'doctors' }, { value: '⟦number⟧', label: 'patients a year' }] },
-      { type: 'DOCTORS', title: 'Our doctors' },
       CONTACT,
     ],
   },
@@ -58,7 +59,7 @@ export const STARTERS = {
     title: 'For patients and visitors',
     about: 'What to bring, visiting hours, and how going home works.',
     sections: () => [
-      { type: 'TEXT', title: 'What to bring', text: '- Old reports, X-rays and prescriptions\n- The medicines you take now\n- Your insurance card, if you have one\n- The phone number of someone we can call' },
+      WHAT_TO_BRING,
       { type: 'TEXT', title: 'Visiting hours', ground: 'TINT', text: '⟦For example: every day from 4 to 6 PM, two visitors at a time.⟧\n\nPlease wash your hands before and after a visit, and stay at home if you have a cold or a fever.' },
       { type: 'STEPS', title: 'Going home', items: [{ title: 'The doctor decides', text: 'You get a summary of your stay, and your medicines for home.' }, { title: 'The bill', text: 'The billing desk makes the final bill and takes off what you paid before.' }, { title: 'Your next visit', text: 'The front desk books it before you leave.' }] },
       CONTACT,

@@ -83,6 +83,28 @@ export function gapsIn({ title, summary, sections }, fileIds) {
   return gaps;
 }
 
+const TEXT_LINK = /\[([^\][\n]+)\]\(([^)\n]*)\)/g;
+// What the page itself takes for a link: helper/richText.js in the frontend.
+const isTextLink = (address) => /^(https?:\/\/|mailto:|www\.|\/(?!\/))\S+$/.test(address) || /^tel:[+\d०-९\s.-]+$/.test(address);
+
+/** What visitors won't find on it, though it can be published: buttons to pages they can't open, and links that don't work. `pages`: `[{ id, title, isPublished }]`. */
+export function hintsIn({ sections }, pages) {
+  const hints = sections.flatMap((section, index) => {
+    const name = `Section ${index + 1}, “${section.title ?? SECTIONS[section.type].label}”`;
+    const parts = [section, ...(section.items ?? [])];
+    const buttons = parts.flatMap(({ link }) => {
+      if (!link?.label || !link.to?.startsWith('page:')) return [];
+      const page = pages.find(({ id }) => id === Number(link.to.slice(5)));
+      if (page?.isPublished) return [];
+      return [`${name}: visitors don't see “${link.label}”, because ${page ? `the page “${page.title}” isn't published` : 'the page it leads to was deleted'}.`];
+    });
+    const words = parts.flatMap(({ text, answer }) => [text, answer]).filter(Boolean).join('\n');
+    const broken = [...words.matchAll(TEXT_LINK)].filter(([, , address]) => !isTextLink(address)).map(([, label]) => `${name}: the link “${label}” doesn't work. Write its whole address.`);
+    return [...buttons, ...broken];
+  });
+  return [...new Set(hints)];
+}
+
 /** The pictures and files these sections show, by their ids. */
 export function filesOf(sections) {
   return sections.flatMap(({ pictureId, items = [] }) => [pictureId, ...items.flatMap((item) => [item.pictureId, item.fileId])]).filter(Boolean);

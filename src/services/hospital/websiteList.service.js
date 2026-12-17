@@ -71,7 +71,10 @@ function listOf({ table, select, read, gone }) {
       if (!ids.every(isId) || new Set(ids).size !== ids.length || ids.length !== known.size || !ids.every((id) => known.has(id))) {
         throw ApiError.conflict('The list has changed meanwhile. Load the page again.', { code: 'LIST_CHANGED' });
       }
-      await prisma.$transaction(ids.map((id, index) => table.updateMany({ where: { id, hospitalId }, data: { position: index + 1 } })));
+      await prisma.$transaction([
+        prisma.$queryRaw`SELECT id FROM hospitals WHERE id = ${hospitalId} FOR NO KEY UPDATE`, // two people at once take turns
+        ...ids.map((id, index) => table.updateMany({ where: { id, hospitalId }, data: { position: index + 1 } })),
+      ]);
       return list(hospitalId);
     },
   };

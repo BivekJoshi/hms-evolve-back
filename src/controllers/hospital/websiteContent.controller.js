@@ -29,7 +29,7 @@ export const postStarters = handle((hospitalId, req) => pages.createStarters(hos
 /** PUT /website/pages/:pageId — `{ title, slug, summary, sections }` */
 export const putPage = handle(page(pages.savePage), 'Draft saved');
 export const publishPage = handle(page(pages.publishPage), 'Page published');
-export const unpublishPage = handle(page(pages.unpublishPage), 'Visitors can’t see this page any more');
+export const unpublishPage = handle(page(pages.unpublishPage), 'Taken off your web page. The draft stays.');
 /** POST /website/pages/:pageId/restore — `{ versionId }` */
 export const restorePage = handle(page(pages.restorePage), 'The earlier version is your draft now. Publish it to show it.');
 export const deletePage = handle((hospitalId, req) => pages.removePage(hospitalId, pageId(req)), 'Page deleted');

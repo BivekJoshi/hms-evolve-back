@@ -1,4 +1,4 @@
-import { addWalkIn, checkIn, findByTicket } from '../../services/hospital/checkIn.service.js';
+import { addWalkIn, changeDoctor, checkIn, findByTicket } from '../../services/hospital/checkIn.service.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 
 /** Tickets and arrivals at the desk. */
@@ -13,6 +13,12 @@ export const checkInPatient = asyncHandler(async (req, res) => {
   const { appointment, alreadyCheckedIn } = await checkIn(req.user, Number(req.params.appointmentId), req.body || {});
   const message = `${appointment.patient.name} ${alreadyCheckedIn ? 'already has' : 'has'} token ${appointment.tokenNo}`;
   res.status(200).json({ success: true, message, appointment, alreadyCheckedIn });
+});
+
+/** POST /appointments/:id/change-doctor, for somebody who is waiting */
+export const giveToDoctor = asyncHandler(async (req, res) => {
+  const appointment = await changeDoctor(req.user, Number(req.params.appointmentId), req.body || {});
+  res.status(200).json({ success: true, message: `${appointment.patient.name} now waits for ${appointment.doctor.name} with token ${appointment.tokenNo}. Print the new ticket.`, appointment });
 });
 
 /** POST /appointments/walk-in — with `{ payment }` when the doctor charges a fee. */

@@ -4,6 +4,7 @@ import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import { env } from './config/env.js';
 import routes from './routes/index.js';
+import { checkRequest, readJson } from './middleware/cleanInput.js';
 import { notFound, errorHandler } from './middleware/errorMiddleware.js';
 import { refuseOtherSites } from './middleware/originCheck.js';
 
@@ -14,7 +15,7 @@ app.use(helmet());
 app.use(cors({ origin: env.clientUrl, credentials: true }));
 app.use(refuseOtherSites);
 app.use(cookieParser());
-app.use(express.json({ limit: '1mb' }));
+app.use(readJson, checkRequest);
 
 // Answers hold patients' details: a shared computer's browser must not keep copies.
 app.use('/api', (req, res, next) => {

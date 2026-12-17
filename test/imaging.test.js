@@ -2,7 +2,7 @@ import './env.js';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import prisma from '../src/lib/prisma.js';
-import { newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
+import { HERE, newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
 
 before(startApp);
 after(stopApp);
@@ -22,7 +22,7 @@ async function newRadiology() {
   const chest = await add({ name: 'Chest X-ray', kind: 'XRAY', price: 500 });
   const belly = await add({ name: 'Ultrasound, abdomen', kind: 'ULTRASOUND', price: 1200, preparation: 'Nothing to eat for 6 hours' });
   const patient = await newPatient(desk);
-  const { appointment } = await desk.post('/hospital/appointments/walk-in', { patientId: patient.id, doctorId: doctor.id });
+  const { appointment } = await desk.post('/hospital/appointments/walk-in', { ...HERE, patientId: patient.id, doctorId: doctor.id });
   const visit = `/hospital/appointments/${appointment.id}`;
   const order = async (studyIds, more) => (await doctor.me.post(`${visit}/imaging-orders`, { studyIds, ...more })).visit.imagingOrders[0];
   const path = (id) => `/hospital/imaging/orders/${id}`;

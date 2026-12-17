@@ -13,6 +13,6 @@ export const getCalls = asyncHandler(async (req, res) => {
 
 /** POST /reminders — `{ kind, sourceId, outcome, note }` */
 export const addCall = asyncHandler(async (req, res) => {
-  const { patient } = await recordCall(req.user, req.body || {});
-  res.status(201).json({ success: true, message: 'Call written down', patient });
+  const call = await recordCall(req.user, req.body || {});
+  res.status(201).json({ success: true, message: 'Call written down', ...call });
 });

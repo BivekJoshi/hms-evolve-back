@@ -4415,12 +4415,14 @@ enum ThemeMode {
   SYSTEM
 }
 
-/// Made when the admin first saves something. Until it is published, the address
-/// shows only the hospital's name and the way to sign in. Name, address, phone and
-/// logo come from the hospital itself.
+/// Made when the admin first saves something. The page is there before that, with what
+/// the hospital itself has: its name, logo, address, phone and departments.
 model Website {
   hospitalId      Int        @id @map("hospital_id")
-  isPublished     Boolean    @default(false) @map("is_published")
+  /// Whether visitors see the page. Null until the admin chooses: then isOnline in
+  /// services/hospital/website.service.js decides. Offline, the address shows only the
+  /// hospital's name and the way to sign in.
+  isPublished     Boolean?   @map("is_published")
   design          SiteDesign @default(BOARD)
   /// The hospital's two colours, as "#0B5D4B", and light or dark: on its page, where
   /// its staff sign in, and where they work.
@@ -4430,18 +4432,22 @@ model Website {
   headline        String?    @db.VarChar(120)
   intro           String?    @db.VarChar(400)
   about           String?    @db.Text
+  /// Where visitors should come, if that isn't the address the hospital was verified with.
+  address         String?    @db.VarChar(255)
   openingHours    String?    @map("opening_hours") @db.VarChar(255)
   emergencyPhone  String?    @map("emergency_phone") @db.VarChar(50)
   email           String?    @db.VarChar(255)
   showDepartments Boolean    @default(true) @map("show_departments")
-  showDoctors     Boolean    @default(true) @map("show_doctors")
+  /// Doctors are people: the page names them only once the admin says so.
+  showDoctors     Boolean    @default(false) @map("show_doctors")
   /// The large picture, a PNG or JPEG. `coverAt` is when it was put there.
   coverKey        String?    @map("cover_key") @db.VarChar(255)
   coverType       String?    @map("cover_type") @db.VarChar(50)
   coverAt         DateTime?  @map("cover_at")
   /// For search engines: the line under the name, and whether they may list the page.
+  /// Not before the admin says so: what is there by itself, nobody has looked at yet.
   searchText      String?    @map("search_text") @db.VarChar(160)
-  isListed        Boolean    @default(true) @map("is_listed")
+  isListed        Boolean    @default(false) @map("is_listed")
   /// Whether the page has a form to write to the hospital (SiteMessage).
   takesMessages   Boolean    @default(false) @map("takes_messages")
   /// The links at the top and at the foot, `[{ label, to }]` (utils/siteLinks.js).
@@ -4461,7 +4467,8 @@ model Website {
 /// A page the hospital writes itself, put together from sections (utils/siteSections.js).
 /// What is written here is a draft; visitors see `live`, its copy from when it was last
 /// published. The page with the address "home" has no address of its own: its sections
-/// stand on the front page.
+/// stand on the front page, and every hospital starts with one (firstHome in
+/// services/hospital/sitePage.service.js).
 model SitePage {
   id          Int       @id @default(autoincrement())
   hospitalId  Int       @map("hospital_id")

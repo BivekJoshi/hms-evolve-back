@@ -4,21 +4,29 @@ import { patientDetailSelect, patientSelect } from '../../lib/selects.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { fromDateColumn, localDay, toDateColumn } from '../../utils/localTime.js';
 import { paginate } from '../../utils/pagination.js';
-import { isId, readChoice, readDay, readEmail, readText } from '../../utils/readBody.js';
+import { isId, readChoice, readDay, readEmail, readPhone, readText, saidAnyway } from '../../utils/readBody.js';
+import { searchWords, toPhone, toPlainDigits } from '../../utils/search.js';
 
 /** A hospital's patients. Every query names the hospital: a patient elsewhere is "not found" here. */
 
 export const toPatient = (patient) => ({ ...patient, dateOfBirth: fromDateColumn(patient.dateOfBirth) });
 
-/** Patients by name, phone or number. */
+const FEW_DIGITS = 3; // beside a name, too few to be a piece of a phone number
+
+/** Patients by name, phone or number: the words of a name in any order, and a number however it is written. */
 export function searchPatients(query) {
-  const search = query.search?.toString().trim();
+  const search = toPlainDigits(query.search?.toString().trim() ?? '');
   if (!search) return {};
+  const inPhone = (text, atLeast = 1) => {
+    const number = toPhone(text) ?? '';
+    return number.length >= atLeast ? [{ phone: { contains: number } }] : [];
+  };
+  const patientNo = Number(search.replace(/^(?:#|no\.?)\s*/i, ''));
   return {
     OR: [
-      { name: { contains: search, mode: 'insensitive' } },
-      { phone: { contains: search } },
-      ...(isId(Number(search)) ? [{ patientNo: Number(search) }] : []),
+      { AND: searchWords(search).map((word) => ({ OR: [{ name: { contains: word, mode: 'insensitive' } }, ...inPhone(word, FEW_DIGITS + 1)] })) },
+      ...inPhone(search),
+      ...(isId(patientNo) ? [{ patientNo }] : []),
     ],
   };
 }
@@ -41,60 +49,70 @@ export async function getPatient(hospitalId, patientId) {
 
 const BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
 
-function readPatientBody(body) {
-  let dateOfBirth = null;
-  if (body.dateOfBirth) {
-    const day = readDay(body.dateOfBirth, 'Date of birth');
-    if (day > localDay() || day < '1900-01-01') throw ApiError.badRequest('Check the date of birth');
-    dateOfBirth = toDateColumn(day);
-  }
-  return {
-    name: readText(body, 'name', 'Full name', { maxLength: 255, required: true }),
-    gender: readChoice(body.gender, Object.values(Gender), 'Choose a gender'),
-    phone: readText(body, 'phone', 'Phone number', { maxLength: 50 }),
-    email: readText(body, 'email', 'Email', { maxLength: 255 }) && readEmail(body),
-    dateOfBirth,
-    address: readText(body, 'address', 'Address', { maxLength: 255 }),
-    nationalId: readText(body, 'nationalId', 'The ID card number', { maxLength: 40 }),
-    bloodGroup: body.bloodGroup ? readChoice(body.bloodGroup, BLOOD_GROUPS, 'Choose a blood group') : null,
-  };
+function readBirthday({ dateOfBirth }) {
+  if (!dateOfBirth) return null;
+  const day = readDay(dateOfBirth, 'Date of birth');
+  if (day > localDay() || day < '1900-01-01') throw ApiError.badRequest('Check the date of birth');
+  return toDateColumn(day);
 }
 
-const exists = (known, how) =>
-  ApiError.conflict(`${known.name} is already registered with this ${how}, as patient ${known.patientNo}.`, { code: 'PATIENT_EXISTS', patient: toPatient(known) });
+const FIELDS = {
+  name: (body) => readText(body, 'name', 'Full name', { maxLength: 255, required: true }).replace(/\s+/g, ' '),
+  gender: (body) => readChoice(body.gender, Object.values(Gender), 'Choose a gender'),
+  phone: (body) => readPhone(body),
+  email: (body) => readText(body, 'email', 'Email', { maxLength: 255 }) && readEmail(body),
+  dateOfBirth: readBirthday,
+  address: (body) => readText(body, 'address', 'Address', { maxLength: 255 }),
+  nationalId: (body) => readText(body, 'nationalId', 'The ID card number', { maxLength: 40 }),
+  bloodGroup: (body) => (body.bloodGroup ? readChoice(body.bloodGroup, BLOOD_GROUPS, 'Choose a blood group') : null),
+};
+const readFields = (body, names) => Object.fromEntries(names.map((name) => [name, FIELDS[name](body)]));
 
-/** One ID card is one person. `patientId` is whoever it is being written down for. */
-async function assertOwnCard(hospitalId, nationalId, patientId) {
-  const known = nationalId && (await prisma.patient.findFirst({ where: { hospitalId, nationalId, id: { not: patientId } }, select: patientSelect }));
-  if (known) throw exists(known, 'ID card number');
+const exists = (known, how, code = 'PATIENT_EXISTS') =>
+  ApiError.conflict(`${known.name} is already registered with this ${how}, as patient ${known.patientNo}.`, { code, patient: toPatient(known) });
+
+/**
+ * Refuse a second record for one person. An ID card, or a name and phone, belong to one
+ * patient; a name and birthday most likely do, so somebody may go on all the same.
+ * `patientId` is whoever is being changed. Call it while the hospital's row is locked, or two
+ * desks at once would both find nobody.
+ */
+async function assertNotRegistered(tx, hospitalId, { name, phone, dateOfBirth, nationalId }, body, patientId) {
+  const find = (same) => tx.patient.findFirst({ where: { hospitalId, ...same, ...(patientId && { id: { not: patientId } }) }, select: patientSelect });
+  const sameName = { name: { equals: name, mode: 'insensitive' } };
+  const byCard = nationalId && (await find({ nationalId }));
+  if (byCard) throw exists(byCard, 'ID card number');
+  const byPhone = phone && (await find({ ...sameName, phone }));
+  if (byPhone) throw exists(byPhone, 'phone number');
+  const byBirthday = dateOfBirth && !saidAnyway(body, 'SAME_BIRTHDAY') && (await find({ ...sameName, dateOfBirth }));
+  if (byBirthday) throw exists(byBirthday, 'name and date of birth', 'SAME_BIRTHDAY');
 }
 
-/** Register a patient under the hospital's next number. The same name and phone again is most likely the same person. */
+/** Register a patient under the hospital's next number. */
 export async function createPatient(hospitalId, body) {
-  const data = readPatientBody(body);
-  await assertOwnCard(hospitalId, data.nationalId);
-
-  if (data.phone) {
-    const known = await prisma.patient.findFirst({
-      where: { hospitalId, phone: data.phone, name: { equals: data.name, mode: 'insensitive' } },
-      select: patientSelect,
-    });
-    if (known) throw exists(known, 'phone number');
-  }
-
+  const data = readFields(body, Object.keys(FIELDS));
   return prisma.$transaction(async (tx) => {
     const { lastPatientNo } = await tx.hospital.update({
       where: { id: hospitalId },
       data: { lastPatientNo: { increment: 1 } },
       select: { lastPatientNo: true },
     });
+    await assertNotRegistered(tx, hospitalId, data, body);
     return toPatient(await tx.patient.create({ data: { ...data, hospitalId, patientNo: lastPatientNo }, select: patientDetailSelect }));
   });
 }
 
+/** Fields left out stay as they are, so that two people changing different things don't undo each other. */
 export async function updatePatient(hospitalId, patientId, body) {
   await getPatient(hospitalId, patientId);
-  const data = readPatientBody(body);
-  await assertOwnCard(hospitalId, data.nationalId, patientId);
-  return toPatient(await prisma.patient.update({ where: { id: patientId }, data, select: patientDetailSelect }));
+  const data = readFields(body, Object.keys(FIELDS).filter((name) => body[name] !== undefined));
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM hospitals WHERE id = ${hospitalId} FOR NO KEY UPDATE`;
+    const before = await tx.patient.findUnique({ where: { id: patientId }, select: { name: true, phone: true, dateOfBirth: true, nationalId: true } });
+    // Only what makes it the same person as another: a new address is nobody else's business.
+    if (Object.keys(before).some((name) => data[name] !== undefined && String(data[name]) !== String(before[name]))) {
+      await assertNotRegistered(tx, hospitalId, { ...before, ...data }, body, patientId);
+    }
+    return toPatient(await tx.patient.update({ where: { id: patientId }, data, select: patientDetailSelect }));
+  });
 }

@@ -11,7 +11,7 @@ import { getBill, issueBill, oncePerPayment, prepareBill, startBill } from './bi
 import { controlProblems } from './labControl.service.js';
 import { partSelect } from './labTest.service.js';
 import { letterheadSelect, toLetterhead } from './letterhead.service.js';
-import { getPatient } from './patient.service.js';
+import { getPatient, searchPatients } from './patient.service.js';
 import { outsideLabs, sendOutSelect, toSendOut } from './sendOut.service.js';
 import { addCharges, assertAccountOpen, assertAdmitted, cancelCharges, currentStaySelect, lockStay, whereNow } from './stayAccount.service.js';
 
@@ -172,9 +172,8 @@ export async function listLabOrders(user, query) {
     ...(search
       ? {
           OR: [
-            { patient: { name: { contains: search, mode: 'insensitive' } } },
-            { patient: { phone: { contains: search } } },
-            ...(isId(number) ? [{ patient: { patientNo: number } }, { samples: { some: { sampleNo: number } } }] : []),
+            { patient: searchPatients(query) },
+            ...(isId(number) ? [{ samples: { some: { sampleNo: number } } }] : []),
           ],
         }
       : {}),

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import {
   approve,
+  correct,
   kybQueue,
   kybReview,
   reject,
@@ -25,6 +26,7 @@ router.use('/kyb', requirePermission('verification:review'));
 router.get('/kyb', kybQueue);
 router.get('/kyb/documents/:documentId/file', viewDocument);
 router.get('/kyb/:hospitalId', kybReview);
+router.patch('/kyb/:hospitalId', correct);
 router.post('/kyb/:hospitalId/approve', approve);
 router.post('/kyb/:hospitalId/reject', reject);
 

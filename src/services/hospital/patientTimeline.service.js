@@ -208,7 +208,7 @@ async function readSource({ kind, table, at, isDay: hasNoTime, where = ({ ofPati
     kind,
     isCut: rows.length > PER_SOURCE,
     entries: rows.slice(0, PER_SOURCE).map((row) => ({
-      id: `${table}-${at}-${row.id}`,
+      id: `${kind}-${table}-${at}-${row.id}`,
       kind,
       at: hasNoTime ? atMinute(fromDateColumn(row[at]), 0) : row[at],
       hasNoTime: Boolean(hasNoTime),

@@ -5,13 +5,14 @@ import { paginate } from '../../utils/pagination.js';
 import { isId, readChoice, readMoment, readText } from '../../utils/readBody.js';
 import { findSlug } from '../../utils/siteSections.js';
 import { pictureSelect, toPicture } from './siteFile.service.js';
+import { assertSameAsOpened } from './sitePage.service.js';
 
 /**
  * News, advice and notices on the hospital's web page. A change to one that visitors
  * can see shows at once. One with a date to come shows by itself when its time is here.
  */
 
-const PUBLIC_LIST = 60;
+const ON_A_PAGE = 60;
 
 const listSelect = { id: true, kind: true, slug: true, title: true, summary: true, publishedAt: true, updatedAt: true, pictureId: true };
 const postSelect = { ...listSelect, body: true };
@@ -62,7 +63,9 @@ export async function createPost(hospitalId, body) {
 
 /** Its address stays as it was: someone may have shared it. */
 export async function savePost(hospitalId, id, body) {
-  const data = await readFields(hospitalId, body, await findPost(hospitalId, id));
+  const post = await findPost(hospitalId, id);
+  assertSameAsOpened(post, body);
+  const data = await readFields(hospitalId, body, post);
   return toPost(await prisma.sitePost.update({ where: { id }, data, select: postSelect }));
 }
 
@@ -77,10 +80,17 @@ const shownSelect = { kind: true, slug: true, title: true, summary: true, publis
 const toShown = ({ picture, ...post }) => ({ ...post, picture: picture && toPicture(picture) });
 const isShown = ({ drafts }) => (drafts ? {} : { publishedAt: { lte: new Date() } });
 
-/** The newest first, each without its text. */
-export async function shownPosts(hospitalId, view, take = PUBLIC_LIST) {
+/** The newest first, each without its text. `range` is `{ take, skip }`. */
+export async function shownPosts(hospitalId, view, range) {
   const orderBy = [{ publishedAt: { sort: 'desc', nulls: 'first' } }, { id: 'desc' }];
-  return (await prisma.sitePost.findMany({ where: { hospitalId, ...isShown(view) }, select: shownSelect, orderBy, take })).map(toShown);
+  return (await prisma.sitePost.findMany({ where: { hospitalId, ...isShown(view) }, select: shownSelect, orderBy, ...range })).map(toShown);
+}
+
+/** `{ posts, hasOlder }`: page 1 has the latest. */
+export async function newsPage(hospitalId, view, page) {
+  const number = isId(Number(page)) ? Math.min(Number(page), 1000) : 1;
+  const posts = await shownPosts(hospitalId, view, { take: ON_A_PAGE + 1, skip: (number - 1) * ON_A_PAGE });
+  return { posts: posts.slice(0, ON_A_PAGE), hasOlder: posts.length > ON_A_PAGE };
 }
 
 /** One with its text, or null. */

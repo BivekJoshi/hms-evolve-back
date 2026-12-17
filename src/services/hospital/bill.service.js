@@ -7,6 +7,7 @@ import { isDay, onDay } from '../../utils/localTime.js';
 import { paginate } from '../../utils/pagination.js';
 import { readMethod } from '../../utils/paymentMethod.js';
 import { isId, readId, readPrice, readText, readWholeNumber } from '../../utils/readBody.js';
+import { searchWords, toPlainDigits } from '../../utils/search.js';
 import { findAppointment } from './appointment.service.js';
 import { lockDeposit, payFromDeposit, refundToDeposit, splitDeposit } from './deposit.service.js';
 import { readLetterhead } from './letterhead.service.js';
@@ -311,7 +312,8 @@ export async function readTakings(hospitalId, createdAt) {
  * what was taken and given back that day by payment method, for closing the till.
  */
 export async function listBills(user, query) {
-  const search = query.search?.toString().trim();
+  const search = toPlainDigits(query.search?.toString().trim() ?? '');
+  const words = searchWords(search);
   const day = isDay(query.day) ? onDay(query.day) : null;
   const where = {
     hospitalId: user.hospitalId,
@@ -319,8 +321,8 @@ export async function listBills(user, query) {
     ...(search
       ? {
           OR: [
-            { patient: { name: { contains: search, mode: 'insensitive' } } },
-            { customerName: { contains: search, mode: 'insensitive' } },
+            { AND: words.map((word) => ({ patient: { name: { contains: word, mode: 'insensitive' } } })) },
+            { AND: words.map((word) => ({ customerName: { contains: word, mode: 'insensitive' } })) },
             ...(isId(Number(search)) ? [{ billNo: Number(search) }] : []),
           ],
         }

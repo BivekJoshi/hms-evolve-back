@@ -87,6 +87,9 @@ export async function newStaff(admin, role, name = `${role} ${++count}`) {
   return { me, id: staff.id, email };
 }
 
+/** Part of a booking or walk-in: yes, we mean it. Tests run at any time of the day, whatever the doctor's hours, and use one patient often. */
+export const HERE = { anyway: ['DOCTOR_NOT_IN', 'ALREADY_BOOKED'] };
+
 const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
 
 /** A doctor who works the given hours every day, in 15-minute appointments, free unless given a fee. */

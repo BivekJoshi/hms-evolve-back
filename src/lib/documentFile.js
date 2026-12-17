@@ -84,18 +84,25 @@ export async function keepDocument(store, hospitalId, file, write) {
   }
 }
 
-/** Where a kept file is, for sendPrivateFile. */
-export const keptDocument = (store, { title, fileKey, mimeType }) => ({ path: store.pathOf(fileKey), mimeType, fileName: `${title}.${fileKey.split('.').pop()}` });
+/** Where a kept file is, for sending it, and the name it is saved under: a computer opens it by the ending. */
+export function keptDocument(store, { title, fileKey, mimeType }) {
+  const ending = `.${fileKey.split('.').pop()}`;
+  return { path: store.pathOf(fileKey), mimeType, fileName: title.toLowerCase().endsWith(ending) ? title : `${title}${ending}` };
+}
 
-/** A filename safe to put in a Content-Disposition header. */
-const safeDownloadName = (name) => String(name || 'document').replace(/[^\w.\- ]+/g, '_').slice(0, 150);
+/** Shown in the browser; saved under its own name, in Nepali as well. Browsers that can't read that take the plain one. */
+function shownAs(name) {
+  const own = String(name || 'document').slice(0, 150).toWellFormed();
+  const encoded = encodeURIComponent(own).replace(/['()*]/g, (sign) => `%${sign.charCodeAt(0).toString(16)}`);
+  return `inline; filename="${own.replace(/[^\w.\- ]+/g, '_')}"; filename*=UTF-8''${encoded}`;
+}
 
 /** Stream a file to someone already allowed to see it. Nothing on the way keeps a copy. */
 export const sendPrivateFile = (res, absolutePath, { mimeType, fileName }) =>
   res.sendFile(absolutePath, {
     headers: {
       'Content-Type': mimeType,
-      'Content-Disposition': `inline; filename="${safeDownloadName(fileName)}"`,
+      'Content-Disposition': shownAs(fileName),
       'Cache-Control': 'private, no-store',
     },
   });
@@ -105,7 +112,7 @@ export const sendPublicFile = (res, absolutePath, { mimeType, fileName }) =>
   res.sendFile(absolutePath, {
     headers: {
       'Content-Type': mimeType,
-      'Content-Disposition': fileName ? `inline; filename="${safeDownloadName(fileName)}"` : 'inline',
+      'Content-Disposition': fileName ? shownAs(fileName) : 'inline',
       'Cache-Control': 'public, max-age=86400',
     },
   });

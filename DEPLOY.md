@@ -4,8 +4,8 @@ For the person setting up the server. Written for Ubuntu 24.04.
 
 There are two kinds of installation, and the steps are the same except where marked:
 
-- **Shared:** one online server for many hospitals. Each registers itself, sees only its own records, and gets an address of its own from its name: Star Hospital is at `star.hms.example.com`, with its web page, its sign-in and its work.
-- **Own server:** one hospital, online or on a computer in the building. Sign-up closes after that hospital. Its address opens the sign-in page, or the hospital's web page once its admin publishes one.
+- **Shared:** one online server for many hospitals. Each registers itself, sees only its own records, and gets an address of its own from its name: Star Hospital is at `star.hms.example.com`, with its web page, its sign-in and its work. The web page is online as soon as you approve the hospital.
+- **Own server:** one hospital, online or on a computer in the building. Sign-up closes after that hospital. Its address opens the sign-in page, or the hospital's web page once its admin puts it online.
 
 Caddy (the web server) answers browsers over https, shows the pages and passes `/api` to the app. The app and the database only talk to this machine.
 

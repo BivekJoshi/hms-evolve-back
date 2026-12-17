@@ -36,7 +36,7 @@ export const putLinks = asyncHandler(async (req, res) => {
 /** PATCH /website — `{ isPublished }` */
 export const publishWebsite = asyncHandler(async (req, res) => {
   const saved = await website.publishWebsite(req.hospital.id, req.body || {});
-  answer(res, saved.isPublished ? 'Your web page is published' : 'Your web page is no longer public', saved);
+  answer(res, saved.isPublished ? 'Your web page is online' : 'Your web page is offline', saved);
 });
 
 export const putCover = asyncHandler(async (req, res) => {
@@ -64,7 +64,7 @@ export const getPreviewPage = asyncHandler(async (req, res) => {
 });
 
 export const getPreviewNews = asyncHandler(async (req, res) => {
-  res.status(200).json({ success: true, posts: await site.previewNews(req.hospital.id) });
+  res.status(200).json({ success: true, ...(await site.previewNews(req.hospital.id, req.query.page)) });
 });
 
 /** GET /website/preview/news/:slug */

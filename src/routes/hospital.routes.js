@@ -14,7 +14,7 @@ import { addBill, getBillingOptions, getBills, getOneBill, refund } from '../con
 import { addService, editService, getServices } from '../controllers/hospital/priceList.controller.js';
 import { getColleagues, getReferrals } from '../controllers/hospital/patientRecord.controller.js';
 import { addTaxRule, editTaxRule, getTaxRules } from '../controllers/hospital/taxRule.controller.js';
-import { checkInPatient, getTicket, walkIn } from '../controllers/hospital/checkIn.controller.js';
+import { checkInPatient, getTicket, giveToDoctor, walkIn } from '../controllers/hospital/checkIn.controller.js';
 import { addDepartment, editDepartment, getDepartments } from '../controllers/hospital/department.controller.js';
 import { getDeposits, getPatientDeposit, payInDeposit, payOutDeposit } from '../controllers/hospital/deposit.controller.js';
 import {
@@ -203,6 +203,7 @@ router.post('/appointments/:appointmentId/reschedule', bookingDesk, reschedule);
 router.post('/appointments/:appointmentId/cancel', bookingDesk, cancel);
 router.post('/appointments/:appointmentId/no-show', bookingDesk, noShow);
 router.post('/appointments/:appointmentId/check-in', requirePermission('appointment:check-in'), checkInPatient);
+router.post('/appointments/:appointmentId/change-doctor', bookingDesk, requirePermission('appointment:check-in'), giveToDoctor);
 router.post('/appointments/call-next', requirePermission('appointment:complete'), callNext);
 router.post('/appointments/:appointmentId/call', requirePermission('appointment:complete'), callPatient);
 router.post('/appointments/:appointmentId/complete', requirePermission('appointment:complete'), complete);

@@ -204,6 +204,7 @@ test('counting the cash, closing a month and opening it again', async () => {
   const { supplier } = await must(admin.post('/hospital/purchasing/suppliers', { name: 'Someone' }));
   const pay = (paidOn) => admin.post(`/hospital/purchasing/suppliers/${supplier.id}/payments`, { amount: 1, method: 'CASH', paidOn, requestKey: key() });
   assert.equal((await pay(moveDay(today, -10))).code, 'BOOKS_CLOSED');
+  for (const enter of [pay, expense]) assert.equal((await enter('1999-12-31')).message, 'Check the date: the books begin in the year 2000'); // it would never be counted
   assert.equal(await prisma.supplierPayment.count({ where: { supplierId: supplier.id } }), 0);
   assert.deepEqual((await must(accountant.get(`${BOOKS}/trial-balance?day=${moveDay(today, -5)}`))).report, before);
   await must(expense(moveDay(today, -9)));

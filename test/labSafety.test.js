@@ -5,7 +5,7 @@ import prisma from '../src/lib/prisma.js';
 import { judgeControl } from '../src/utils/controlRules.js';
 import { isCritical } from '../src/utils/labRange.js';
 import { localDay } from '../src/utils/localTime.js';
-import { newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
+import { HERE, newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
 
 before(startApp);
 after(stopApp);
@@ -27,7 +27,7 @@ async function newLab() {
   const add = async (values) => (await admin.post('/hospital/lab/tests', { price: 0, sample: 'BLOOD', ...values })).test;
   const potassium = await add({ name: 'Potassium', parts: [{ name: 'Potassium', unit: 'mmol/L', menLow: 3.5, menHigh: 5.1, womenLow: 3.5, womenHigh: 5.1, criticalLow: 2.5, criticalHigh: 6.5 }] });
   const culture = await add({ name: 'Blood culture', parts: [{ name: 'Growth', isText: true, normalText: 'None', criticalText: 'Seen, Heavy' }] });
-  const { appointment } = await desk.post('/hospital/appointments/walk-in', { patientId: patient.id, doctorId: doctor.id });
+  const { appointment } = await desk.post('/hospital/appointments/walk-in', { ...HERE, patientId: patient.id, doctorId: doctor.id });
   const visit = `/hospital/appointments/${appointment.id}`;
   /** Ordered by the doctor, and the sample taken. */
   const atBench = async (testIds) => {

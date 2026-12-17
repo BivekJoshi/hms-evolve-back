@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import prisma from '../src/lib/prisma.js';
 import { localDay } from '../src/utils/localTime.js';
-import { browser, newDoctor, newHospital, newPatient, newStaff, PASSWORD, startApp, stopApp } from './helpers.js';
+import { browser, HERE, newDoctor, newHospital, newPatient, newStaff, PASSWORD, startApp, stopApp } from './helpers.js';
 
 /** Notices, tasks, calls to patients, and the log of who did what. */
 
@@ -31,7 +31,7 @@ after(stopApp);
 
 const walkIn = async (values) => {
   const patient = await newPatient(desk.me, values);
-  const { appointment } = await desk.me.post('/hospital/appointments/walk-in', { patientId: patient.id, doctorId: doctor.id });
+  const { appointment } = await desk.me.post('/hospital/appointments/walk-in', { ...HERE, patientId: patient.id, doctorId: doctor.id });
   return { patient, visit: `/hospital/appointments/${appointment.id}`, appointmentId: appointment.id };
 };
 const newest = async (person) => (await person.me.get('/hospital/notifications')).rows[0];

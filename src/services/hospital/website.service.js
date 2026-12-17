@@ -4,6 +4,7 @@ import { coverFiles, keepDocument, sniffDocument } from '../../lib/documentFile.
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { readChoice, readEmail, readFlag, readText } from '../../utils/readBody.js';
+import { toPlainDigits } from '../../utils/search.js';
 import { isSlug } from '../../utils/siteAddress.js';
 import { readMenu, readSocialLinks } from '../../utils/siteLinks.js';
 import { isSlugTaken } from './hospital.service.js';
@@ -20,19 +21,20 @@ export const OUR_LOOK = { design: 'BOARD', color: '#0B5D4B', accent: '#D9930D', 
 
 /** Before anything was saved. */
 const EMPTY = {
-  isPublished: false,
+  isPublished: null,
   ...OUR_LOOK,
   headline: null,
   intro: null,
   about: null,
+  address: null,
   openingHours: null,
   emergencyPhone: null,
   email: null,
   showDepartments: true,
-  showDoctors: true,
+  showDoctors: false,
   coverAt: null,
   searchText: null,
-  isListed: true,
+  isListed: false,
   takesMessages: false,
   headerMenu: null,
   footerMenu: null,
@@ -43,15 +45,21 @@ const websiteSelect = Object.fromEntries(Object.keys(EMPTY).map((field) => [fiel
 /** As in the database, for site.service.js: also where the picture is. */
 export const siteSelect = { ...websiteSelect, coverKey: true, coverType: true };
 
-export async function readWebsite(hospitalId) {
-  const { slug, website } = await prisma.hospital.findUnique({ where: { id: hospitalId }, select: { slug: true, website: { select: websiteSelect } } });
-  return { slug, ...(website ?? EMPTY) };
-}
-
 /** A row as it is, or what stands in for one. */
 export const orEmpty = (website) => website ?? EMPTY;
 
-/** The first change makes the page. */
+/**
+ * Whether visitors see the page of a verified hospital. Until its admin chooses, they do.
+ * Only a hospital's own server starts with the sign-in page: mostly its staff open that.
+ */
+export const isOnline = (website) => orEmpty(website).isPublished ?? !env.singleHospital;
+
+export async function readWebsite(hospitalId) {
+  const { slug, website } = await prisma.hospital.findUnique({ where: { id: hospitalId }, select: { slug: true, website: { select: websiteSelect } } });
+  return { slug, ...orEmpty(website), isPublished: isOnline(website) };
+}
+
+/** The first change makes the row. Until then EMPTY stands in for it. */
 const write = (hospitalId, data, tx = prisma) =>
   tx.website.upsert({ where: { hospitalId }, create: { hospitalId, ...data }, update: data, select: { hospitalId: true } });
 
@@ -64,6 +72,13 @@ function readSlug(body) {
   return slug;
 }
 
+/** It stands at the top of the page as a link to call. */
+function readEmergencyPhone(body) {
+  const phone = readText(body, 'emergencyPhone', 'Emergency number', { maxLength: 50 });
+  if (phone && !/\d{3}/.test(toPlainDigits(phone).replace(/[\s().-]/g, ''))) throw ApiError.badRequest('Write the emergency number in digits, such as 102');
+  return phone;
+}
+
 /** The words of the page. A hospital with its own server has no name in front of its address, and sends none. */
 export async function saveWebsite(hospitalId, body) {
   const slug = env.singleHospital ? undefined : readSlug(body);
@@ -71,8 +86,9 @@ export async function saveWebsite(hospitalId, body) {
     headline: readText(body, 'headline', 'The headline', { maxLength: 120 }),
     intro: readText(body, 'intro', 'The words under the headline', { maxLength: 400 }),
     about: readText(body, 'about', 'About the hospital', { maxLength: 5000 }),
+    address: readText(body, 'address', 'The address for visitors', { maxLength: 255 }),
     openingHours: readText(body, 'openingHours', 'Opening hours', { maxLength: 255 }),
-    emergencyPhone: readText(body, 'emergencyPhone', 'Emergency number', { maxLength: 50 }),
+    emergencyPhone: readEmergencyPhone(body),
     email: readText(body, 'email', 'Email', { maxLength: 255 }) && readEmail(body),
     showDepartments: readFlag(body.showDepartments, 'showDepartments'),
     showDoctors: readFlag(body.showDoctors, 'showDoctors'),

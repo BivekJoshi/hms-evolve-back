@@ -10,7 +10,7 @@ import { readForDoctor as readImaging } from './imagingOrder.service.js';
 import { orderSelect, toOrder } from './labOrder.service.js';
 import { readLeaving } from './leaving.service.js';
 import { letterheadSelect, toLetterhead } from './letterhead.service.js';
-import { toPatient } from './patient.service.js';
+import { searchPatients, toPatient } from './patient.service.js';
 import { accountLines, accountSelect } from './stayAccount.service.js';
 import { nurseSelect, toHomeDay, toNurse } from './stayPlan.service.js';
 import { listTaxRules } from './taxRule.service.js';
@@ -109,9 +109,8 @@ export function admissionsFor(user, search) {
       search
         ? {
             OR: [
-              { patient: { name: { contains: search, mode: 'insensitive' } } },
-              { patient: { phone: { contains: search } } },
-              ...(isId(number) ? [{ admissionNo: number }, { patient: { patientNo: number } }] : []),
+              { patient: searchPatients({ search }) },
+              ...(isId(number) ? [{ admissionNo: number }] : []),
             ],
           }
         : {},

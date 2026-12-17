@@ -2,6 +2,7 @@ import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { paginate } from '../../utils/pagination.js';
 import { readEmail, readFlag, readText } from '../../utils/readBody.js';
+import { toPhone, toPlainDigits } from '../../utils/search.js';
 import { notify } from './notice.service.js';
 
 /** What visitors of the web page write to the hospital, and that someone answered them. */
@@ -21,7 +22,8 @@ export async function sendMessage(hospitalId, body) {
     email: readText(body, 'email', 'Email', { maxLength: 255 }) && readEmail(body),
     text: readText(body, 'text', 'Your message', { maxLength: 2000, required: true }),
   };
-  if (!/\d{6,}/.test(data.phone.replace(/[\s()+-]/g, ''))) throw ApiError.badRequest('Write a phone number we can call');
+  if ((toPlainDigits(data.phone).match(/\d/g) ?? []).length < 6) throw ApiError.badRequest('Write a phone number we can call');
+  data.phone = toPhone(data.phone) ?? data.phone;
   if (body.website) return;
   const open = await countOpenMessages(hospitalId);
   if (open >= MAX_OPEN) throw ApiError.conflict('We can’t take messages here at the moment. Please call us.');

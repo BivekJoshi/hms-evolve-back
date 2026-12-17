@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test';
 import prisma from '../src/lib/prisma.js';
 import { localDay } from '../src/utils/localTime.js';
 import { moveDay } from '../src/utils/payMath.js';
-import { newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
+import { HERE, newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
 
 before(startApp);
 after(stopApp);
@@ -34,7 +34,7 @@ test('a doctor says how soon a bed is needed, and the most urgent are at the top
   const today = localDay();
   const ask = async (body) => {
     const patient = await newPatient(desk);
-    const { appointment } = await desk.post('/hospital/appointments/walk-in', { patientId: patient.id, doctorId: doctor.id });
+    const { appointment } = await desk.post('/hospital/appointments/walk-in', { ...HERE, patientId: patient.id, doctorId: doctor.id });
     return doctor.me.post(`/hospital/appointments/${appointment.id}/admission`, body);
   };
   assert.equal((await ask({ urgency: 'SOON' })).status, 400);

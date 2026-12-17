@@ -23,7 +23,13 @@ export function patientsOf(user) {
     OR: [
       { appointments: { some: { ...visibleTo(user), status: { notIn: ['CANCELLED', 'NO_SHOW'] } } } },
       { admissions: { some: staysOf(user) } },
-      ...(isDoctor ? [{ referrals: { some: { toDoctorId: user.id, status: { in: ['SENT', 'ACCEPTED', 'SEEN'] } } } }] : []),
+      ...(isDoctor
+        ? [
+            { referrals: { some: { toDoctorId: user.id, status: { in: ['SENT', 'ACCEPTED', 'SEEN'] } } } },
+            // A death cancels what was booked. Whoever wrote it down can still see it, and take it back.
+            { deaths: { some: { recordedById: user.id, cancelledAt: null } } },
+          ]
+        : []),
     ],
   };
 }

@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test';
 import prisma from '../src/lib/prisma.js';
 import { calculateBill } from '../src/utils/billMath.js';
 import { localDay } from '../src/utils/localTime.js';
-import { newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
+import { HERE, newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
 
 before(startApp);
 after(stopApp);
@@ -143,10 +143,10 @@ test('a patient walking in pays the doctor from the deposit', async () => {
   const doctor = await newDoctor(admin, { consultationFee: 600 });
   await payIn({ treatment: 1000 });
   const arrive = { patientId: patient.id, doctorId: doctor.id };
-  const { appointment } = await desk.post('/hospital/appointments/walk-in', { ...arrive, payment: { fromDeposit: 600, requestKey: key(), expectedTotal: 600 } });
+  const { appointment } = await desk.post('/hospital/appointments/walk-in', { ...HERE, ...arrive, payment: { fromDeposit: 600, requestKey: key(), expectedTotal: 600 } });
   assert.equal(appointment.tokenNo, 1);
   assert.equal((await held()).TREATMENT, 400);
-  const refused = await desk.post('/hospital/appointments/walk-in', { ...arrive, payment: { fromDeposit: 600, requestKey: key(), expectedTotal: 600 } });
+  const refused = await desk.post('/hospital/appointments/walk-in', { ...HERE, ...arrive, payment: { fromDeposit: 600, requestKey: key(), expectedTotal: 600 } });
   assert.equal(refused.code, 'DEPOSIT_CHANGED');
 });
 

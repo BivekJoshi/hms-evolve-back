@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test';
 import prisma from '../src/lib/prisma.js';
 import { judge, rangeFor, readNumber } from '../src/utils/labRange.js';
 import { localDay } from '../src/utils/localTime.js';
-import { newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
+import { HERE, newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
 
 before(startApp);
 after(stopApp);
@@ -28,7 +28,7 @@ async function newLab() {
   const urine = await addTest({ name: 'Urine test', sample: 'URINE', price: 200, parts: [{ name: 'Protein', isText: true, normalText: 'Negative' }] });
 
   const arrive = async (patientId = patient.id) => {
-    const { appointment } = await desk.post('/hospital/appointments/walk-in', { patientId, doctorId: doctor.id });
+    const { appointment } = await desk.post('/hospital/appointments/walk-in', { ...HERE, patientId, doctorId: doctor.id });
     return `/hospital/appointments/${appointment.id}`;
   };
   const visit = await arrive();

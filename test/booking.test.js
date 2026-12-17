@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import prisma from '../src/lib/prisma.js';
 import { localDay } from '../src/utils/localTime.js';
-import { browser, newAdmin, newDoctor, newHospital, newPatient, newStaff, PASSWORD, startApp, stopApp } from './helpers.js';
+import { browser, HERE, newAdmin, newDoctor, newHospital, newPatient, newStaff, PASSWORD, startApp, stopApp } from './helpers.js';
 
 before(startApp);
 after(stopApp);
@@ -101,7 +101,7 @@ test('doctors: a day shows the times that are taken, and says why none is free',
   const patient = await newPatient(admin);
   const path = `/hospital/doctors/${doctor.id}`;
   const day = (value = tomorrow) => admin.get(`${path}/slots?day=${value}`);
-  const book = (time) => admin.post('/hospital/appointments', { patientId: patient.id, doctorId: doctor.id, startsAt: at(time) });
+  const book = (time) => admin.post('/hospital/appointments', { ...HERE, patientId: patient.id, doctorId: doctor.id, startsAt: at(time) });
   const takenIn = ({ taken }) => taken.map(({ startsAt, isAway }) => [startsAt, isAway]);
 
   const open = await day();
@@ -198,7 +198,7 @@ test('booking: only times the doctor offers, and longer appointments avoid ones 
   const { admin } = await newHospital();
   const doctor = await newDoctor(admin, { start: '09:00', end: '10:00' });
   const patient = await newPatient(admin);
-  const book = (startsAt) => admin.post('/hospital/appointments', { patientId: patient.id, doctorId: doctor.id, startsAt });
+  const book = (startsAt) => admin.post('/hospital/appointments', { ...HERE, patientId: patient.id, doctorId: doctor.id, startsAt });
 
   assert.equal((await book(at('09:05'))).status, 409);
   assert.equal((await book(at('15:00'))).status, 409);
@@ -216,7 +216,7 @@ test('reschedule keeps the code; cancelling frees the time; a busy doctor cannot
   const first = await newDoctor(admin);
   const second = await newDoctor(admin);
   const patient = await newPatient(admin);
-  const book = (startsAt) => admin.post('/hospital/appointments', { patientId: patient.id, doctorId: first.id, startsAt });
+  const book = (startsAt) => admin.post('/hospital/appointments', { ...HERE, patientId: patient.id, doctorId: first.id, startsAt });
   const { appointment } = await book(at('09:00'));
   const other = (await book(at('09:15'))).appointment;
   const path = `/hospital/appointments/${appointment.id}`;
@@ -267,11 +267,11 @@ test('tokens: no number is given twice, each doctor has their own queue, and wal
   const { admin } = await newHospital();
   const doctor = await newDoctor(admin);
   const patients = await together(6, () => newPatient(admin));
-  const walkIn = (patientId, doctorId = doctor.id) => admin.post('/hospital/appointments/walk-in', { patientId, doctorId });
+  const walkIn = (patientId, doctorId = doctor.id) => admin.post('/hospital/appointments/walk-in', { ...HERE, patientId, doctorId });
 
   const booked = [];
   for (const [i, patient] of patients.slice(0, 3).entries()) {
-    const { appointment } = await admin.post('/hospital/appointments', { patientId: patient.id, doctorId: doctor.id, startsAt: at(`10:${i * 15 || '00'}`) });
+    const { appointment } = await admin.post('/hospital/appointments', { ...HERE, patientId: patient.id, doctorId: doctor.id, startsAt: at(`10:${i * 15 || '00'}`) });
     booked.push(appointment.id);
     // One after another: these hold the doctor's time, so they can't overlap.
     const startsAt = new Date(Date.parse(`${localDay()}T00:00:00+05:45`) + i * 60_000);
@@ -306,7 +306,7 @@ test('roles: a doctor sees only their own appointments, a nurse only looks, the 
   const { me: desk } = await newStaff(admin, 'RECEPTIONIST');
   const { me: nurse } = await newStaff(admin, 'NURSE');
   const patient = await newPatient(desk);
-  const walkIn = async (doctorId) => (await desk.post('/hospital/appointments/walk-in', { patientId: patient.id, doctorId })).appointment.id;
+  const walkIn = async (doctorId) => (await desk.post('/hospital/appointments/walk-in', { ...HERE, patientId: patient.id, doctorId })).appointment.id;
   const own = await walkIn(mine.id);
   const foreign = await walkIn(theirs.id);
 

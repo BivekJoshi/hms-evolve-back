@@ -2,7 +2,7 @@ import './env.js';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import prisma from '../src/lib/prisma.js';
-import { newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
+import { HERE, newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
 
 before(startApp);
 after(stopApp);
@@ -33,7 +33,7 @@ test("a patient's doctors elsewhere are for nurses and doctors, not for the fron
   const { me: desk } = await newStaff(admin, 'RECEPTIONIST');
   const doctor = await newDoctor(admin);
   const patient = await newPatient(desk);
-  await desk.post('/hospital/appointments/walk-in', { patientId: patient.id, doctorId: doctor.id });
+  await desk.post('/hospital/appointments/walk-in', { ...HERE, patientId: patient.id, doctorId: doctor.id });
   const at = `/hospital/records/${patient.id}`;
   assert.equal((await doctor.me.post(`${at}/doctors`, { name: 'Dr. Ram' })).status, 400);
   const { status, record } = await doctor.me.post(`${at}/doctors`, { name: 'Dr. Ram', treats: 'Kidneys', place: 'City Hospital', phone: '9800000000' });

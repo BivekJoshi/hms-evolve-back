@@ -6,14 +6,15 @@ import { HOME } from './sitePage.service.js';
 import { OUR_LOOK, readWebsite } from './website.service.js';
 
 /**
- * How far the hospital's web page is: `steps` in the order that makes sense, each with
- * whether it is done. They are advice. The page can be published before all of them are.
+ * What would make the hospital's web page better: `steps` in the order that makes sense,
+ * each with whether it is done. They are advice: the page works without them.
  */
 export async function readOverview(hospitalId) {
   const isActive = { hospitalId, isActive: true };
-  const [website, hospital, doctorsWithHours, faqs, pages, livePages, posts, messages] = await Promise.all([
+  const [website, hospital, departments, doctorsWithHours, faqs, pages, livePages, posts, messages] = await Promise.all([
     readWebsite(hospitalId),
     prisma.hospital.findUnique({ where: { id: hospitalId }, select: letterheadSelect }),
+    prisma.department.count({ where: isActive }),
     prisma.user.count({ where: { ...isActive, role: 'DOCTOR', doctorProfile: { hours: { some: {} } } } }),
     prisma.faq.count({ where: isActive }),
     prisma.sitePage.count({ where: { hospitalId, slug: { not: HOME } } }),
@@ -22,17 +23,22 @@ export async function readOverview(hospitalId) {
     countOpenMessages(hospitalId),
   ]);
   const { phone, address, logoAt } = toLetterhead(hospital);
-  const hasOwnLook = Object.entries(OUR_LOOK).some(([field, ours]) => website[field] !== ours) || Boolean(website.coverAt);
+  const hasOwnLook = Object.entries(OUR_LOOK).some(([field, ours]) => website[field] !== ours);
+  const hasWords = Boolean(website.headline && website.intro);
+  const hasPicture = Boolean(website.coverAt);
 
   const done = {
-    WORDS: Boolean(website.headline && website.intro),
+    WORDS: hasWords,
     LOGO: Boolean(logoAt),
-    // Published in our look, the hospital has settled for it
-    LOOK: hasOwnLook || website.isPublished,
-    CONTACT: Boolean(phone && address && website.openingHours),
-    DOCTORS: !website.showDoctors || doctorsWithHours > 0,
+    LOOK: hasOwnLook || (hasWords && hasPicture), // ours may be the one they want: with both, they have seen it
+    PICTURE: hasPicture,
+    CONTACT: Boolean(phone && (website.address ?? address) && website.openingHours),
+    ...(website.showDepartments && { DEPARTMENTS: departments > 0 }),
+    DOCTORS: website.showDoctors,
+    ...(website.showDoctors && { HOURS: doctorsWithHours > 0 }),
     QUESTIONS: faqs > 0,
     PAGES: livePages > 0,
+    LISTED: website.isListed,
   };
   return {
     slug: website.slug,
