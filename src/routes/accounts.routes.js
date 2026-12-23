@@ -16,6 +16,7 @@ router.get('/chart/:bookAccountId/ledger', books.getLedger);
 
 router.get('/journal', books.getJournal);
 router.get('/journal/file', books.getJournalFile);
+router.get('/bills/file', books.getBillsFile);
 router.get('/trial-balance', books.getTrialBalance);
 router.get('/income-statement', books.getIncomeStatement);
 router.get('/balance-sheet', books.getBalanceSheet);

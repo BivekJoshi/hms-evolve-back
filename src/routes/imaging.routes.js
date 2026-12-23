@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { addOrder, addPictures, addStudy, cancelOrder, editStudy, getOrder, getOrders, getStudies, pay, payWithStay, putReport } from '../controllers/hospital/imaging.controller.js';
+import { addOrder, addPictures, addStudy, cancelOrder, editStudy, getOrder, getOrders, getReaders, getStudies, pay, payWithStay, putReport } from '../controllers/hospital/imaging.controller.js';
 import { requirePermission } from '../middleware/auth.js';
 import { idParam } from '../middleware/idParam.js';
 
@@ -24,6 +24,7 @@ router.post('/orders/:imagingOrderId/put-on-stay', desk, requirePermission('admi
 
 // Pictures and reports
 const work = requirePermission('imaging:work');
+router.get('/readers', work, getReaders);
 router.post('/orders/:imagingOrderId/studies/:orderStudyId/pictures', work, addPictures);
 router.put('/orders/:imagingOrderId/studies/:orderStudyId/report', work, putReport);
 

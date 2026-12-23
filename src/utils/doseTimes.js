@@ -7,32 +7,48 @@
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 
+const A_DAY = '(?:(?:a|per|each|every) day|daily)';
+const says = (words) => new RegExp(`\\b(?:${words})\\b`);
 const TIMES_A_DAY = [
-  [/\b(once|one time) (a|per) day\b|\bonce daily\b|\bdaily\b|\bod\b|\bat bedtime\b|\bhs\b|\bevery (morning|evening|night)\b/, 1],
-  [/\btwice (a|per) day\b|\btwice daily\b|\bbd\b|\bbid\b/, 2],
-  [/\b(three|3) times (a|per) day\b|\btds\b|\btid\b/, 3],
-  [/\b(four|4) times (a|per) day\b|\bqid\b|\bqds\b/, 4],
+  [says(`daily|(?:once|1 time) ${A_DAY}|od|at bedtime|hs|(?:every|each) (?:day|morning|evening|night)`), 1],
+  [says(`(?:twice|2 times) ${A_DAY}|daily twice|bd|bid|morning(?: and|,| &) .*(?:evening|night|bedtime)`), 2],
+  [says(`(?:thrice|3 times) ${A_DAY}|daily thrice|tds|tid|morning.* (?:noon|midday|afternoon).* (?:evening|night|bedtime)`), 3],
+  [says(`4 times ${A_DAY}|qid|qds`), 4],
 ];
+const NOT_EVERY_DAY = /\b(alternate|other) day|\bweekly\b|\bmonthly\b|\b(?<!for )(a|per|every|each) (week|month)\b|\bevery \d+ days\b/;
+
+/** "1-0-1": how many to take in the morning, at noon, in the evening, and with a fourth number at night. */
+const BY_MEAL = /^\s*(?:(?:\d|½|1\/2)\s*[-–+]\s*){2,3}(?:\d|½|1\/2)(?![\d/])/;
+
+const NUMBERS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
+/** Small letters, "two" as 2, and "b.d." as "bd". */
+const plain = (words) =>
+  (words ?? '')
+    .toLowerCase()
+    .replace(/\b(?:[a-z]\.){2,}/g, (letters) => letters.replaceAll('.', ''))
+    .replace(new RegExp(`\\b(${NUMBERS.join('|')})\\b`, 'g'), (word) => NUMBERS.indexOf(word) + 1);
 
 /** Hours between two doses, or null when the words don't say. */
 export function hoursBetween(frequency) {
-  const text = frequency?.toLowerCase() ?? '';
-  if (/\b(needed|prn|sos|stat|once only)\b/.test(text)) return null;
-  const every = /\b(?:every|q)\s*(\d{1,2})\s*(?:h|hr|hrs|hours?|hourly)\b/.exec(text) ?? /\b(\d{1,2})[- ]hourly\b/.exec(text);
+  const text = plain(frequency);
+  if (/\b(needed|prn|sos|stat|once only)\b/.test(text) || NOT_EVERY_DAY.test(text)) return null;
+  const every = /\b(?:every|q)\s*(\d{1,2})\s*(?:h|hr|hrs|hours?|hourly)\b/.exec(text) ?? /\b(\d{1,2})[- ]?(?:hourly|hrly)\b/.exec(text);
   if (every) return Number(every[1]) >= 1 && Number(every[1]) <= 72 ? Number(every[1]) : null;
+  const [byMeal] = BY_MEAL.exec(text) ?? [];
   // The more often first: "twice daily" also holds the word "daily".
-  const found = TIMES_A_DAY.findLast(([pattern]) => pattern.test(text));
-  return found ? 24 / found[1] : null;
+  const times = byMeal ? byMeal.split(/[-–+]/).filter((count) => Number(count) !== 0).length : TIMES_A_DAY.findLast(([pattern]) => pattern.test(text))?.[1];
+  // "5 times daily" says more than "daily": what isn't understood is not guessed at.
+  return !times || (times === 1 && /\b(times|twice|thrice)\b/.test(text)) ? null : 24 / times;
 }
 
 /** Days it goes on for ("5 days", "2 weeks"), or null for no end that is understood. */
 export function daysOf(duration) {
-  const match = /\b(\d{1,3})\s*(day|week|month)/.exec(duration?.toLowerCase() ?? '');
+  const match = /\b(\d{1,3})\s*(day|week|month)/.exec(plain(duration));
   return match && Number(match[1]) * { day: 1, week: 7, month: 30 }[match[2]];
 }
 
 /** Given at a set time of the day, so not as soon as it is ordered. */
-const AT_A_TIME = /\b(bedtime|hs|morning|evening|night)\b/i;
+const AT_A_TIME = /\b(bedtime|hs|morning|evening|night)\b|^\s*0\s*[-–+]\s*0\b/i;
 
 /**
  * `{ dueAt, isLate }` for a medicine, or null when nothing can be said. The first

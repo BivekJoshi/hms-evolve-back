@@ -4,7 +4,7 @@ import { toPaisa, toRupees } from '../../utils/billMath.js';
 import { fromDateColumn, localDay, toDateColumn } from '../../utils/localTime.js';
 import { paginate } from '../../utils/pagination.js';
 import { readMethod } from '../../utils/paymentMethod.js';
-import { EMAIL_PATTERN, readChoice, readDay, readFlag, readPrice, readText } from '../../utils/readBody.js';
+import { readChoice, readDay, readEmail, readFields, readFlag, readPrice, readText } from '../../utils/readBody.js';
 import { assertBooksOpen } from './ledger.service.js';
 
 /** Who medicines are bought from, what is owed to each, and paying them. */
@@ -46,16 +46,17 @@ export async function findSupplier(hospitalId, id, message = 'Supplier not found
   return supplier;
 }
 
+export const SUPPLIER_FIELDS = {
+  name: (body) => readText(body, 'name', 'Name', { maxLength: 200, required: true }),
+  contact: (body) => readText(body, 'contact', 'Contact person', { maxLength: 120 }),
+  phone: (body) => readText(body, 'phone', 'Phone', { maxLength: 50 }),
+  email: (body) => readText(body, 'email', 'Email', { maxLength: 255 }) && readEmail(body),
+  address: (body) => readText(body, 'address', 'Address', { maxLength: 255 }),
+  panVat: (body) => readText(body, 'panVat', 'PAN or VAT number', { maxLength: 30 }),
+};
+
 async function readSupplier(hospitalId, body, exceptId) {
-  const data = {
-    name: readText(body, 'name', 'Name', { maxLength: 200, required: true }),
-    contact: readText(body, 'contact', 'Contact person', { maxLength: 120 }),
-    phone: readText(body, 'phone', 'Phone', { maxLength: 50 }),
-    email: readText(body, 'email', 'Email', { maxLength: 255 })?.toLowerCase() ?? null,
-    address: readText(body, 'address', 'Address', { maxLength: 255 }),
-    panVat: readText(body, 'panVat', 'PAN or VAT number', { maxLength: 30 }),
-  };
-  if (data.email && !EMAIL_PATTERN.test(data.email)) throw ApiError.badRequest('Enter a valid email address');
+  const data = readFields(SUPPLIER_FIELDS, body);
   const taken = await prisma.supplier.findFirst({
     where: { hospitalId, name: { equals: data.name, mode: 'insensitive' }, ...(exceptId ? { id: { not: exceptId } } : {}) },
     select: { id: true },

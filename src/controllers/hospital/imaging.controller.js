@@ -11,6 +11,7 @@ import {
 import { createStudy, listStudies, updateStudy } from '../../services/hospital/imagingStudy.service.js';
 import { takePictures, writeReport } from '../../services/hospital/imagingWork.service.js';
 import { assertArrived, findVisit, openVisit } from '../../services/hospital/visit.service.js';
+import { listWorkDoctors } from '../../services/hospital/workDoctor.service.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 
 const id = (req, name = 'imagingOrderId') => Number(req.params[name]);
@@ -30,6 +31,11 @@ export const addStudy = asyncHandler(async (req, res) => {
 export const editStudy = asyncHandler(async (req, res) => {
   const study = await updateStudy(req.hospital.id, id(req, 'studyId'), req.body || {});
   res.status(200).json({ success: true, message: `${study.name} saved`, study });
+});
+
+/** Who may have read the pictures that somebody else types the report of. */
+export const getReaders = asyncHandler(async (req, res) => {
+  res.status(200).json({ success: true, doctors: await listWorkDoctors(req.hospital.id) });
 });
 
 // Orders

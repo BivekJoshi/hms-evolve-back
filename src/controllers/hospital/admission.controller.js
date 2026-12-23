@@ -20,8 +20,9 @@ import {
 } from '../../services/hospital/admissionCare.service.js';
 import { findAdmission, openAdmission } from '../../services/hospital/admissionView.service.js';
 import { tickStep, untickStep } from '../../services/hospital/leaving.service.js';
-import { setHomeDay, setNurse } from '../../services/hospital/stayPlan.service.js';
+import { setDoctor, setHomeDay, setNurse } from '../../services/hospital/stayPlan.service.js';
 import { assertArrived, findVisit, openVisit } from '../../services/hospital/visit.service.js';
+import { nameChargeDoctor } from '../../services/hospital/workDoctor.service.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 
 /** Hospital stays. Every change answers with the whole stay, as this person may see it. */
@@ -56,6 +57,12 @@ export const cancelStay = answer(200, 'Admission cancelled', cancelAdmission);
 // The account
 export const addCharge = answer(201, 'Added to the account', chargeService);
 export const cancelCharge = answer(200, 'Taken off the account', (user, stayId, body, params) => cancelService(user, stayId, Number(params.chargeId), body));
+/** PUT /admissions/:id/charges/:chargeId/doctor: `{ doctorId, reason }`, who carried a service out. */
+export const putChargeDoctor = answer(200, 'Who carried it out was saved', async (user, stayId, body, params) => {
+  await findAdmission(user, stayId);
+  await nameChargeDoctor(user, stayId, Number(params.chargeId), body);
+  return openAdmission(user, stayId);
+});
 
 /** POST /admissions/:id/discharge — the final bill. `{ payment }`, like any other. */
 export const discharge = asyncHandler(async (req, res) => {
@@ -67,14 +74,16 @@ export const discharge = asyncHandler(async (req, res) => {
 const onStay = (status, message, change) =>
   asyncHandler(async (req, res) => {
     await findAdmission(req.user, id(req));
-    await change(req);
-    res.status(status).json({ success: true, message, admission: await openAdmission(req.user, id(req)) });
+    const said = await change(req);
+    res.status(status).json({ success: true, message: message ?? said, admission: await openAdmission(req.user, id(req)) });
   });
 /** POST /admissions/:id/leaving — `{ step, note }` */
 export const tickLeaving = onStay(201, 'Ticked', (req) => tickStep(req.user, id(req), req.body || {}));
 export const untickLeaving = onStay(200, 'No longer ticked', (req) => untickStep(req.user, id(req), Number(req.params.leavingCheckId)));
 /** PUT /admissions/:id/home-day — `{ homeOn }`, a day or null */
 export const putHomeDay = onStay(200, 'Saved', (req) => setHomeDay(req.user, id(req), req.body || {}));
+/** PUT /admissions/:id/doctor — `{ doctorId }` */
+export const putDoctor = onStay(200, null, (req) => setDoctor(req.user, id(req), req.body || {}));
 /** PUT /admissions/:id/nurse — `{ nurseId }`, or null */
 export const putNurse = onStay(200, 'Saved', (req) => setNurse(req.user, id(req), req.body || {}));
 

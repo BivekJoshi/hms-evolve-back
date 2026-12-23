@@ -4,9 +4,10 @@ import { ApiError } from '../../utils/ApiError.js';
 import { cleanBookingCode } from '../../utils/bookingCode.js';
 import { localDay, sayDay, toDateColumn } from '../../utils/localTime.js';
 import { readId, saidAnyway } from '../../utils/readBody.js';
-import { assertNotStarted, assertSameFee, canStillCome, findAppointment, readBooking, toAppointment, wrongStatus } from './appointment.service.js';
+import { assertNotStarted, assertSameFee, canStillCome, findAppointment, justChanged, readBooking, toAppointment, wrongStatus } from './appointment.service.js';
 import { consultationDue, issueBill, oncePerPayment, prepareBill, startBill } from './bill.service.js';
 import { findDoctor } from './doctor.service.js';
+import { priceVisit } from './followUp.service.js';
 import { assertAlive, assertNotBooked, settleBooking, settleMove } from './patientBooking.service.js';
 import { isOffNow, sayAway, whyNotIn } from './slot.service.js';
 
@@ -63,17 +64,17 @@ export async function checkIn(user, id, { payment, ...body } = {}) {
     throw ApiError.conflict(`${booking.doctor.name} is away right now. The appointment can be moved to another time or doctor.`, { code: 'DOCTOR_AWAY' });
   }
 
-  const due = consultationDue(booking);
+  const due = consultationDue(booking, payment);
   if (due && !payment) throw paymentRequired(booking.doctor.name);
   const bill = payment && (await prepareBill(user, { patientId: booking.patient.id, appointmentId: id, consultation: due, payment }));
 
   const checkedIn = await prisma.$transaction(async (tx) => {
     if (bill) await startBill(tx, bill);
     // Claim it first: of two desks at once, only one gets past this line. Nor does
-    // anyone if it was paid or refunded since we looked.
+    // anyone if it was paid, refunded or moved since we looked.
     const { count } = await tx.appointment.updateMany({
-      where: { id, status: booking.status, paidBillId: booking.paidBill?.id ?? null },
-      data: { ...arrival(user), ...(booking.status === 'NO_SHOW' && { isWalkIn: true }) },
+      where: { id, status: booking.status, paidBillId: booking.paidBill?.id ?? null, doctorId: booking.doctor.id, startsAt: booking.startsAt },
+      data: { ...arrival(user), ...(booking.status === 'NO_SHOW' && { isWalkIn: true }), ...(!booking.paidBill && { followsId: due ? due.followsId : (booking.followUp?.id ?? null) }) },
     });
     if (!count) return null;
     await assertAlive(tx, booking.patient.id);
@@ -85,7 +86,7 @@ export async function checkIn(user, id, { payment, ...body } = {}) {
   if (checkedIn) return { appointment: toAppointment(checkedIn), alreadyCheckedIn: false };
 
   const now = await findAppointment(user, { id });
-  if (now.status === booking.status) throw ApiError.conflict('This booking has just changed. Try again.', { code: 'CHANGED' });
+  if (now.status === booking.status) throw justChanged();
   if (now.status !== 'CHECKED_IN') throw wrongStatus(now);
   return { appointment: now, alreadyCheckedIn: true };
 }
@@ -109,17 +110,18 @@ async function createWalkIn(user, { payment, ...body }) {
   const { doctor, columns } = await readBooking(user, body);
   await assertIn(doctor, body);
 
-  const due = doctor.consultationFee > 0 ? { doctorName: doctor.name, fee: doctor.consultationFee } : null;
+  const startsAt = new Date();
+  const visit = await priceVisit(user.hospitalId, { patientId: columns.patientId, doctor, startsAt });
+  const due = consultationDue({ doctor, ...visit, paymentDue: visit.consultationFee > 0 }, payment);
   if (due && !payment) throw paymentRequired(doctor.name);
   const bill = payment && (await prepareBill(user, { patientId: columns.patientId, consultation: due, payment }));
 
-  const startsAt = new Date();
   const endsAt = new Date(startsAt.getTime() + doctor.slotMinutes * 60 * 1000);
   return prisma.$transaction(async (tx) => {
     if (bill) await startBill(tx, bill);
     await assertNotBooked(tx, { ...columns, startsAt, endsAt, isWalkIn: true }, saidAnyway(body, 'ALREADY_BOOKED'));
     const token = await nextToken(tx, doctor.id, localDay(startsAt));
-    const data = { ...columns, ...arrival(user), ...token, startsAt, endsAt, isWalkIn: true };
+    const data = { ...columns, ...arrival(user), ...token, startsAt, endsAt, isWalkIn: true, followsId: due ? due.followsId : (visit.followUp?.id ?? null) };
     const { id } = await tx.appointment.create({ data, select: { id: true } });
     await settleBooking(tx, { id, ...columns });
     if (bill) await issueBill(tx, { ...bill, data: { ...bill.data, appointmentId: id } });
@@ -134,20 +136,18 @@ async function createWalkIn(user, { payment, ...body }) {
 export async function changeDoctor(user, id, body) {
   const current = await findAppointment(user, { id });
   if (current.status !== 'CHECKED_IN') throw wrongStatus(current);
+  if (current.emergencyId) throw ApiError.conflict('This is an emergency visit. Another doctor can take the patient over there.', { code: 'EMERGENCY_VISIT', emergencyId: current.emergencyId });
   const doctor = await findDoctor(user.hospitalId, readId(body.doctorId, 'Choose a doctor'));
   if (doctor.id === current.doctor.id) throw ApiError.badRequest(`${current.patient.name} is already waiting for ${doctor.name}. Choose another doctor.`);
   await assertIn(doctor, body);
-  if (current.paidBill) await assertSameFee(current.paidBill.id, doctor);
-  else if (doctor.consultationFee > 0) {
-    throw ApiError.conflict(`${doctor.name} has a fee, and nothing was paid for this visit. Cancel it and give the patient a new token.`, { code: 'FEE_DIFFERS' });
-  }
+  const followsId = await assertSameFee(user, current, doctor, { startsAt: current.startsAt, body });
 
   const today = localDay();
   return prisma.$transaction(async (tx) => {
     await assertNotStarted(tx, id);
     const { count } = await tx.appointment.updateMany({
       where: { id, status: 'CHECKED_IN', doctorId: current.doctor.id, tokenDay: toDateColumn(today) },
-      data: { doctorId: doctor.id, departmentId: doctor.department?.id ?? null, isWalkIn: true, calledAt: null, ...(await nextToken(tx, doctor.id, today)) },
+      data: { doctorId: doctor.id, departmentId: doctor.department?.id ?? null, followsId, isWalkIn: true, calledAt: null, ...(await nextToken(tx, doctor.id, today)) },
     });
     if (!count) throw ApiError.conflict(`${current.patient.name} isn't waiting for ${current.doctor.name} today any more.`, { code: 'CHANGED' });
     await settleMove(tx, { id, patientId: current.patient.id, doctorId: doctor.id });

@@ -4,12 +4,24 @@ import { after, before, test } from 'node:test';
 import prisma from '../src/lib/prisma.js';
 import accountsRoutes from '../src/routes/accounts.routes.js';
 import admissionRoutes from '../src/routes/admission.routes.js';
+import bloodRoutes from '../src/routes/blood.routes.js';
+import complaintRoutes from '../src/routes/complaint.routes.js';
 import hospitalRoutes from '../src/routes/hospital.routes.js';
 import hrRoutes from '../src/routes/hr.routes.js';
 import imagingRoutes from '../src/routes/imaging.routes.js';
+import figuresRoutes from '../src/routes/figures.routes.js';
+import incidentRoutes from '../src/routes/incident.routes.js';
 import labRoutes from '../src/routes/lab.routes.js';
+import ambulanceRoutes from '../src/routes/ambulance.routes.js';
+import emergencyRoutes from '../src/routes/emergency.routes.js';
+import cleaningRoutes from '../src/routes/cleaning.routes.js';
 import equipmentRoutes from '../src/routes/equipment.routes.js';
+import certificateRoutes from '../src/routes/certificate.routes.js';
+import mealRoutes from '../src/routes/meal.routes.js';
+import packageRoutes from '../src/routes/package.routes.js';
+import storeRoutes from '../src/routes/store.routes.js';
 import licenceRoutes from '../src/routes/licence.routes.js';
+import listFileRoutes from '../src/routes/list.routes.js';
 import pharmacyRoutes from '../src/routes/pharmacy.routes.js';
 import purchasingRoutes from '../src/routes/purchasing.routes.js';
 import recordRoutes from '../src/routes/record.routes.js';
@@ -17,7 +29,7 @@ import taskRoutes from '../src/routes/task.routes.js';
 import theatreRoutes from '../src/routes/theatre.routes.js';
 import websiteRoutes from '../src/routes/website.routes.js';
 import { localDay } from '../src/utils/localTime.js';
-import { browser, HERE, newDoctor, newHospital, newPatient, newStaff, newSuperAdmin, startApp, stopApp } from './helpers.js';
+import { browser, HERE, newDoctor, newHospital, newPatient, newStaff, newSuperAdmin, PASSWORD, startApp, stopApp } from './helpers.js';
 
 /**
  * Many hospitals share one server. Here one of them tries every address there is
@@ -87,7 +99,7 @@ async function fullHospital(mark) {
   const written = await must(DOCTOR.put(`${path}/consultation`, { diagnosis: mark, medicines: [{ medicineId: medicine.id, name: `${mark} tablets` }], warningReason: mark, finish: true }));
   await must(DOCTOR.post('/hospital/note-templates', { name: mark, advice: mark, isShared: true }));
   await must(pharmacist.post('/hospital/pharmacy/safety/pairs', { first: `${mark} pills`, second: 'Warfarin', effect: mark }));
-  const { bill } = await must(desk.post('/hospital/bills', { patientId: patient.id, services: [{ serviceId: service.id, quantity: 1 }], ...cash({ expectedTotal: 100 }) }));
+  const { bill } = await must(desk.post('/hospital/bills', { patientId: patient.id, services: [{ serviceId: service.id, quantity: 1, carriedOutById: doctor.id }], ...cash({ expectedTotal: 100 }) }));
   const order = await prisma.labOrder.findFirst({ where: { hospitalId } });
   await must(lab.post(`/hospital/lab/orders/${order.id}/samples`));
   const { control } = await must(lab.post('/hospital/lab/controls', { name: `${mark} control`, lotNo: mark, expiresOn: tomorrow, targets: [{ testId: labTest.id, partName: 'Haemoglobin', mean: 12, sd: 1 }] }));
@@ -135,6 +147,37 @@ async function fullHospital(mark) {
   await must(admin.post('/hospital/licences', photo(null, { kind: 'OTHER', number: mark, authority: mark, issuedOn: '2026-01-01' })));
 
   const { equipment } = await must(admin.post('/hospital/equipment', { name: `${mark} monitor` }));
+  // An unknown patient in the emergency department, brought by our ambulance, who owes for a test
+  await must(admin.put('/hospital/emergency/setup', { places: [`${mark} bed`] }));
+  const { ambulance } = await must(admin.post('/hospital/ambulances', { plateNo: `${mark} 1234` }));
+  const { trip } = await must(desk.post('/hospital/ambulances/trips', { callerName: mark, pickUp: mark, destination: mark, comesHere: true, ambulanceId: ambulance.id, requestKey: key() }));
+  await must(desk.post(`/hospital/ambulances/trips/${trip.id}/times`, { step: 'LEFT' }));
+  const { visit: emergency } = await must(desk.post('/hospital/emergency', { unknown: { gender: 'MALE' }, complaint: mark, broughtBy: mark, tripId: trip.id, requestKey: key() }));
+  await must(people.NURSE.post(`/hospital/emergency/${emergency.id}/triage`, { priority: 2, note: mark, readings: { pulse: 70 }, requestKey: key() }));
+  const { visit: left } = await must(desk.post('/hospital/emergency', { patientId: tested.id, cameBy: 'WALKED', complaint: mark, requestKey: key() }));
+  const { visit: treated } = await must(DOCTOR.post(`/hospital/emergency/${left.id}/take`, {}));
+  const { test: paidTest } = await must(admin.post('/hospital/lab/tests', { name: `${mark} paid test`, sample: 'BLOOD', price: 20, parts: [{ name: 'Paid' }] }));
+  await must(DOCTOR.post(`/hospital/appointments/${treated.appointmentId}/lab-orders`, { testIds: [paidTest.id] }));
+  await must(DOCTOR.put(`/hospital/appointments/${treated.appointmentId}/consultation`, { diagnosis: mark, finish: true }));
+  await must(DOCTOR.post(`/hospital/emergency/${left.id}/end`, { outcome: 'HOME' }));
+
+
+  // The general store: goods from the supplier, some of them given to the ward
+  const { item: gloves } = await must(pharmacist.post('/hospital/store/items', { name: `${mark} gloves`, unit: 'box', category: 'MEDICAL', lowAt: 1000 }));
+  await must(pharmacist.post('/hospital/store/deliveries', { supplierId: supplier.id, invoiceNo: `${mark} store`, lines: [{ itemId: gloves.id, batchNo: mark, expiresOn: tomorrow, quantity: 50, unitCost: 1 }], requestKey: key() }));
+  const { request: askedStore } = await must(people.NURSE.post('/hospital/store/requests', { wardId: wards[0].id, note: mark, lines: [{ itemId: gloves.id, quantity: 10 }], requestKey: key() }));
+  const { request: handedOut } = await must(pharmacist.post(`/hospital/store/requests/${askedStore.id}/give`, { lines: [{ lineId: askedStore.lines[0].id, quantity: 5 }], requestKey: key() }));
+  // A check-up package, and one sold
+  const { package: checkup } = await must(admin.post('/hospital/packages', { name: `${mark} check-up`, price: 0, note: mark, testIds: [labTest.id], studyIds: [study.id], services: [{ serviceId: service.id, quantity: 1 }] }));
+  const checked = await newPatient(desk, { name: `${mark} checked` });
+  const { sale: soldPackage } = await must(desk.post('/hospital/packages/sales', { patientId: checked.id, packageId: checkup.id, seenAt: checkup.updatedAt, payment: cash({ expectedTotal: 0 }) }));
+
+  // Something to clean, a diet, a meal of its own and one served
+  await must(people.NURSE.post('/hospital/cleaning', { kind: 'SPILL', wardId: wards[0].id, place: mark, requestKey: key() }));
+  const { times: mealTimes } = await must(admin.post('/hospital/meals/times', { name: `${mark} tea`, startsAt: '16:00', serviceId: service.id }));
+  const mealId = mealTimes.find((time) => time.name === `${mark} tea`).id;
+  await must(people.NURSE.post(`/hospital/records/${inBed.id}/diet`, { diet: 'OTHER', other: mark }));
+  const { list: servedList } = await must(people.STAFF.post('/hospital/meals/marks', { mealId, marks: [{ admissionId: admission.id, isTaken: true }] }));
   const { website } = await must(admin.get('/hospital/website'));
   await must(admin.put('/hospital/website', { ...website, headline: mark, takesMessages: true }));
   await must(admin.patch('/hospital/website', { isPublished: true }));
@@ -164,6 +207,15 @@ async function fullHospital(mark) {
   const { notes: { referrals } } = await onRecord('referrals', { toDoctorId: colleague.id, reason: mark, summary: mark, requestKey: key() });
   await must(colleague.me.post(`/hospital/records/${patient.id}/referrals/${referrals[0].id}/answer`, { answer: 'ACCEPT' }));
 
+  // A pregnancy from the start to the birth, and a certificate
+  const inMaternity = async (what, body) => (await must(DOCTOR.post(`/hospital/records/${patient.id}/maternity${what}`, { requestKey: key(), ...body }))).section.pregnancies[0];
+  const { id: pregnancyId } = await inMaternity('', { lastPeriodOn: localDay(new Date(Date.now() - 270 * 24 * 60 * 60 * 1000)), risks: mark });
+  const { checks: [pregnancyCheck] } = await inMaternity(`/${pregnancyId}/checks`, { note: mark });
+  const { labour: [labourReading] } = await inMaternity(`/${pregnancyId}/labour`, { dilatation: 4, note: mark });
+  const { birth } = await inMaternity(`/${pregnancyId}/births`, { bornAt: new Date().toISOString(), way: 'NORMAL', deliveredBy: mark, babies: [{ sex: 'FEMALE', isAlive: true }] });
+  await inMaternity('', { datesUnknown: true }); // and one still followed
+  const { section: { rows: [certificate] } } = await must(DOCTOR.post(`/hospital/records/${patient.id}/certificates`, { kind: 'OTHER', title: mark, text: mark, requestKey: key() }));
+
   // A task and a notice for the admin, and someone to phone about tomorrow
   const { id: adminId } = (await must(DOCTOR.get('/hospital/tasks/people'))).people.find((item) => item.role === 'ADMIN');
   await must(DOCTOR.post('/hospital/tasks', { title: mark, assigneeId: adminId, patientId: patient.id, requestKey: key() }));
@@ -175,6 +227,7 @@ async function fullHospital(mark) {
   await must(admin.put(`${person}/job`, { jobTitle: mark, kind: 'FULL_TIME', joinedOn: '2020-01-01', licenceUntil: tomorrow }));
   await must(admin.post(`${person}/papers`, photo(null, { kind: 'OTHER', title: mark })));
   await must(admin.post(`${person}/salaries`, { basis: 'MONTHLY', effectiveFrom: '2020-01-01', amount: 100 }));
+  await must(admin.post(`${person}/share-terms`, { effectiveFrom: '2020-01-01', service: 50 }));
   const { leaveType } = await must(admin.post('/hospital/hr/leave-types', { name: `${mark} leave`, isPaid: true, daysPerYear: 10 }));
   await must(DOCTOR.post('/hospital/hr/me/leave', { leaveTypeId: leaveType.id, fromDay: '2027-03-01', requestKey: key() }));
   await must(admin.post('/hospital/hr/roster', { staffIds: [doctor.id], days: [localDay()], start: '00:00', end: '23:59', note: mark }));
@@ -185,6 +238,11 @@ async function fullHospital(mark) {
   await must(admin.post(`/hospital/hr/payroll/${payroll.id}/finish`));
   const paidRun = await must(people.ACCOUNTANT.post(`/hospital/hr/payroll/${payroll.id}/payments`, { payslipIds: [payroll.payslips[0].id], method: 'CASH' }));
 
+  const priceFile = new FormData();
+  priceFile.append('requestKey', key());
+  priceFile.append('file', new Blob([`Name,Price\n${mark} from a file,1`]), `${mark}.csv`);
+  await must(admin.post('/hospital/lists/services', priceFile));
+
   // The books: an account of its own with money spent on it, a cash count and a closed day
   const { account: ownAccount } = await must(admin.post('/hospital/accounts/chart', { code: '9000', name: `${mark} costs`, type: 'EXPENSE' }));
   const cashAccount = (await must(admin.get('/hospital/accounts/chart'))).accounts.find((item) => item.role === 'CASH');
@@ -194,18 +252,53 @@ async function fullHospital(mark) {
   await must(admin.post('/hospital/accounts/cash-counts', { expected, counted: 5, note: mark, requestKey: key() }));
   const { closings } = await must(admin.post('/hospital/accounts/closings', { throughDay: '2026-01-31', note: mark }));
 
+  // The blood bank: one unit given with a reaction, one kept, and one with everything that can stop it
+  const bank = async (path, body) => must(lab.post(`/hospital/blood/${path}`, body));
+  await bank('setup/tests', { name: `${mark} test` });
+  const screenTest = await prisma.bloodScreeningTest.findFirst({ where: { hospitalId } });
+  const { donor } = await bank('donors', { name: `${mark} donor`, gender: 'MALE' });
+  const wholeUnit = { component: 'RED_CELLS', volumeMl: 300, expiresOn: '2035-01-01', place: mark };
+  await bank(`donors/${donor.id}/donations`, { fitNote: mark, bloodGroup: 'O-', units: [wholeUnit, { ...wholeUnit, component: 'PLASMA' }], requestKey: key() });
+  const [cells, plasma] = await prisma.bloodUnit.findMany({ where: { hospitalId }, orderBy: { id: 'asc' } });
+  await bank(`units/${cells.id}/group`, { bloodGroup: 'O-', wholeDonation: true });
+  await bank(`units/${cells.id}/results`, { results: [{ testId: screenTest.id, isReactive: false }], wholeDonation: true });
+  const { unit: readyUnit } = await bank('units', { ...wholeUnit, bloodGroup: 'O-', source: mark, sourceNo: `${mark} ready`, requestKey: key() });
+  await bank(`units/${readyUnit.id}/group`, { bloodGroup: 'O-' });
+  await bank(`units/${readyUnit.id}/results`, { results: [{ testId: screenTest.id, isReactive: false }] });
+  const { unit: spareUnit } = await bank('units', { ...wholeUnit, bloodGroup: 'O-', source: mark, sourceNo: mark, requestKey: key() });
+  for (const label of [`${mark} 1`, `${mark} 2`]) await bank('samples', { patientId: inBed.id, label, takenAt: `2026-01-0${label.at(-1)}T08:00:00+05:45`, takenBy: mark, bloodGroup: 'O-' });
+  const bed = `/hospital/records/${inBed.id}/blood`;
+  const askBlood = async (values) => (await must(DOCTOR.post(`${bed}/requests`, { component: 'RED_CELLS', units: 1, reason: mark, requestKey: key(), anyway: ['ALREADY_ASKED'], ...values }))).section.requests[0];
+  const asked = await askBlood({});
+  const { request: { matches: [given1] } } = await bank(`requests/${asked.id}/matches`, { unitId: cells.id, result: 'COMPATIBLE' });
+  await bank(`matches/${given1.id}/issue`, { issuedTo: mark });
+  const { patientNo } = await prisma.patient.findUnique({ where: { id: inBed.id } });
+  await must(DOCTOR.post(`${bed}/units/${given1.id}/start`, { patientNo, unitNo: cells.unitNo, witnessId: nurseId, witnessPassword: PASSWORD }));
+  const { section: { reactions: [reaction] } } = await must(DOCTOR.post(`${bed}/units/${given1.id}/reaction`, { signs: mark }));
+  await bank(`units/${spareUnit.id}/holds`, { reason: mark });
+  await bank(`donors/${donor.id}/bars`, { reason: mark });
+  const openBlood = await askBlood({ component: 'PLASMA', units: 2 });
+
+  // Something that went wrong, and somebody who complained
+  await must(people.NURSE.post('/hospital/incidents', { kind: 'FALL', harm: 'NO_HARM', happenedAt: '2026-01-01T08:00:00+05:45', place: mark, text: mark, requestKey: key() }));
+  const { complaint } = await must(desk.post('/hospital/complaints', { isPraise: false, about: 'WAITING', text: mark, requestKey: key() }));
+
   const document = await prisma.hospitalDocument.create({ data: { hospitalId, type: 'OTHER', fileName: `${mark}.pdf`, storageKey: `${hospitalId}/${mark}.pdf`, mimeType: 'application/pdf', sizeBytes: 1 } });
   const account = await prisma.hospitalBankAccount.create({ data: { hospitalId, accountName: mark, bankName: mark, accountNo: mark } });
   const first = async (model) => (await prisma[model].findFirst({ where: { hospitalId } })).id;
   const ids = {
+    screenTestId: screenTest.id, donorId: donor.id, barId: (await prisma.bloodDonorBar.findFirst({ where: { donorId: donor.id } })).id, bloodUnitId: spareUnit.id, plasmaId: plasma.id,
+    holdId: (await prisma.bloodHold.findFirst({ where: { unitId: spareUnit.id } })).id, reactionId: reaction.id, bloodSampleId: await first('bloodSample'), bloodRequestId: openBlood.id, matchId: given1.id,
+    incidentId: await first('incident'), complaintId: complaint.id,
     documentId: document.id, accountId: account.id, staffId: doctor.id, doctorId: doctor.id, departmentId: department.id,
     timeOffId: (await prisma.doctorTimeOff.findFirst({ where: { doctorId: doctor.id } })).id,
     patientId: patient.id, insuranceId: insurances[0].id, insurerId: insurer.id, appointmentId: visit.id, code: visit.bookingCode,
     allergyId: (await prisma.allergy.findFirst({ where: { patientId: patient.id } })).id,
-    contactId: contacts[0].id, paperId: papers[0].id, problemId: problems[0].id, vitalsId: vitals.id, warningId: await first('patientWarning'),
+    pregnancyId, pregnancyCheckId: pregnancyCheck.id, labourReadingId: labourReading.id, birthId: birth.id, babyId: birth.babies[0].id, certificateId: certificate.id, certificateCode: certificate.code,
+    contactId: contacts[0].id, paperId: papers[0].id, problemId: problems[0].id, vitalsId: vitals.id, patientNoteId: await first('patientNote'), warningId: await first('patientWarning'),
     vaccinationId: health.vaccinations[0].id, consentId: health.consents[0].id, woundId: wounds[0].id, checkId: health.wounds[0].checks[0].id,
     referralId: referrals[0].id, colleagueId: colleague.id,
-    taxRuleId: taxRule?.id ?? (await first('taxRule')), serviceId: service.id, billId: bill.id,
+    taxRuleId: taxRule?.id ?? (await first('taxRule')), serviceId: service.id, billId: bill.id, billLineId: bill.lines[0].id,
     wardId: wards[0].id, bedId: wards[0].beds[0].id, freeBedId: wards[0].beds[1].id, otherBedId: wards[0].beds[2].id,
     inBedId: inBed.id, admissionId: admission.id, chargeId: (await prisma.admissionCharge.findFirst({ where: { admissionId: admission.id } })).id,
     testId: labTest.id, orderId: order.id, orderTestId: (await prisma.labOrderTest.findFirst({ where: { orderId: order.id } })).id, sampleId: (await prisma.labSample.findFirst({ where: { orderId: order.id } })).id,
@@ -213,7 +306,11 @@ async function fullHospital(mark) {
     wardPrescribedId: onWard.prescribedId, entryId: given.id, fluidId: fluid.id, planId: plan.id,
     studyId: study.id, orderStudyId: scan.studies[0].id, imagingOrderId: scan.id,
     prescribedId: (await prisma.prescribedMedicine.findFirst({ where: { consultationId: written.visit.consultation.id } })).id,
-    writeOffId: await first('writeOff'), licenceId: await first('hospitalLicence'), equipmentId: equipment.id, faqId: await first('faq'), testimonialId: await first('testimonial'), pageId: livePage.id, versionId: livePage.versions[0].id, postId: sitePost.post.id, fileId: sitePicture.file.id, fileKey: sitePicture.file.key, messageId: await first('siteMessage'), slug: livePage.slug, staffPaperId: await first('staffPaper'), leavingCheckId: await first('leavingCheck'), handoverId: await first('wardHandover'), nurseId,
+    writeOffId: await first('writeOff'), licenceId: await first('hospitalLicence'), equipmentId: equipment.id, emergencyId: emergency.id, ambulanceId: ambulance.id, tripId: trip.id,
+    storeItemId: gloves.id, storeBatchId: await first('storeBatch'), storeMovementId: (await prisma.storeMovement.findFirst({ where: { hospitalId, change: 'ISSUED' } })).id, storeRequestId: askedStore.id, storeLineId: askedStore.lines[0].id, handedOverId: handedOut.handovers[0].id,
+    packageId: checkup.id, packageSeenAt: checkup.updatedAt, packageSaleId: soldPackage.id,
+    cleaningId: await first('cleaningTask'), mealId, servingId: servedList.wards[0].patients[0].serving.id,
+    faqId: await first('faq'), testimonialId: await first('testimonial'), pageId: livePage.id, versionId: livePage.versions[0].id, postId: sitePost.post.id, fileId: sitePicture.file.id, fileKey: sitePicture.file.key, messageId: await first('siteMessage'), slug: livePage.slug, staffPaperId: await first('staffPaper'), leavingCheckId: await first('leavingCheck'), handoverId: await first('wardHandover'), nurseId,
     pairId: await first('medicinePair'), templateId: await first('noteTemplate'),
     roomId: room.id, surgeryId: surgery.id, memberId: theatreRecord.members[0].id, implantId: theatreRecord.implants[0].id, specimenId: theatreRecord.samples[0].id, readingId: theatreRecord.readings[0].id, taskId: await first('staffTask'), reminderId: booked.id,
     noteId: note.id, elsewhereId: doctorsElsewhere[0].id, leaveTypeId: leaveType.id, leaveId: await first('leave'), shiftId: await first('shift'), attendanceId: await first('attendance'),
@@ -224,6 +321,8 @@ async function fullHospital(mark) {
   };
   return { hospitalId, people, ids, arrive };
 }
+
+const someBirth = () => ({ bornAt: new Date().toISOString(), way: 'NORMAL', deliveredBy: 'Mine', babies: [{ sex: 'MALE', isAlive: true }] });
 
 /** What a request must hold to get as far as looking for the record in its address. */
 const BODIES = {
@@ -245,6 +344,20 @@ const BODIES = {
   'POST /records/:patientId/medicines/:prescribedId/stop': () => ({ reason: 'Mine' }),
   'POST /records/:patientId/problems/:problemId/close': () => ({ closedAs: 'RESOLVED' }),
   'POST /records/:patientId/referrals/:referralId/answer': () => ({ answer: 'REPLY', reply: 'Mine' }),
+  'POST /records/:patientId/maternity/:pregnancyId/facts': () => ({ datesUnknown: true, reason: 'Mine' }),
+  'POST /records/:patientId/maternity/:pregnancyId/checks': () => ({ note: 'Mine', requestKey: key() }),
+  'POST /records/:patientId/maternity/:pregnancyId/checks/:pregnancyCheckId/cancel': () => ({ reason: 'Mine' }),
+  'POST /records/:patientId/maternity/:pregnancyId/labour': () => ({ dilatation: 1, requestKey: key() }),
+  'POST /records/:patientId/maternity/:pregnancyId/labour/:labourReadingId/cancel': () => ({ reason: 'Mine' }),
+  'POST /records/:patientId/maternity/:pregnancyId/births': () => ({ ...someBirth(), requestKey: key() }),
+  'POST /records/:patientId/maternity/:pregnancyId/births/:birthId/correct': () => ({ ...someBirth(), reason: 'Mine', requestKey: key() }),
+  'POST /records/:patientId/maternity/:pregnancyId/births/:birthId/cancel': () => ({ reason: 'Mine' }),
+  'POST /records/:patientId/maternity/:pregnancyId/end': () => ({ endedAs: 'MOVED' }),
+  'POST /records/:patientId/maternity/:pregnancyId/reopen': () => ({ reason: 'Mine' }),
+  'POST /records/:patientId/babies/:babyId/register': () => ({ name: 'Mine' }),
+  'POST /records/:patientId/babies/:babyId/notes': () => ({ kind: 'CHECK', text: 'Mine', requestKey: key() }),
+  'POST /records/:patientId/certificates/:certificateId/cancel': () => ({ reason: 'Mine' }),
+  'POST /certificates/:certificateId/cancel': () => ({ reason: 'Mine' }),
   'POST /tasks/:taskId/pass': () => ({ role: 'NURSE' }),
   'POST /tasks/:taskId/close': () => ({ status: 'DONE' }),
   'PUT /insurers/:insurerId': () => ({ name: 'Taken', kind: 'PRIVATE', claimedBy: 'PATIENT' }),
@@ -273,6 +386,9 @@ const BODIES = {
   'PUT /imaging/orders/:imagingOrderId/studies/:orderStudyId/report': () => ({ findings: 'x', impression: 'x' }),
   'PUT /hr/people/:staffId/job': () => ({ jobTitle: 'Mine', kind: 'FULL_TIME', joinedOn: '2020-01-01' }),
   'POST /hr/people/:staffId/salaries': () => ({ basis: 'MONTHLY', effectiveFrom: '2020-01-01', amount: 5 }),
+  'POST /hr/people/:staffId/share-terms': () => ({ effectiveFrom: '2020-01-01', visit: 5 }),
+  'PUT /bills/:billId/lines/:billLineId/doctor': (ids) => ({ doctorId: ids.colleagueId, reason: 'Mine' }),
+  'PUT /admissions/:admissionId/charges/:chargeId/doctor': (ids) => ({ doctorId: ids.doctorId }),
   'PUT /hr/people/:staffId/allowance': (ids) => ({ leaveTypeId: ids.leaveTypeId, year: 2026, days: 3 }),
   'PATCH /hr/leave-types/:leaveTypeId': () => ({ isActive: true }),
   'POST /hr/leave/:leaveId/decide': () => ({ approve: true }),
@@ -298,6 +414,63 @@ const BODIES = {
   'POST /theatre/surgeries/:surgeryId/readings': () => ({ pulse: 70, requestKey: key() }),
   'POST /theatre/surgeries/:surgeryId/readings/:readingId/cancel': () => ({ reason: 'Mine' }),
   'PUT /equipment/:equipmentId': () => ({ name: 'Mine' }),
+  'PATCH /emergency/:emergencyId': () => ({ place: 'Mine' }),
+  'POST /emergency/:emergencyId/triage': () => ({ priority: 1, requestKey: key() }),
+  'POST /emergency/:emergencyId/identify': () => ({ patient: { name: 'Mine' } }),
+  'POST /emergency/:emergencyId/end': () => ({ outcome: 'LEFT_UNSEEN' }),
+  'POST /emergency/:emergencyId/take-back': () => ({ reason: 'Mine' }),
+  'PUT /ambulances/:ambulanceId': () => ({ plateNo: 'Mine' }),
+  'PATCH /ambulances/:ambulanceId': () => ({ isInService: false }),
+  'PUT /ambulances/trips/:tripId': () => ({ callerName: 'Mine', pickUp: 'Mine', destination: 'Mine' }),
+  'POST /ambulances/trips/:tripId/send': (ids) => ({ ambulanceId: ids.ambulanceId }),
+  'POST /ambulances/trips/:tripId/times': () => ({ step: 'REACHED' }),
+  'POST /ambulances/trips/:tripId/cancel': () => ({ reason: 'Mine' }),
+  'PATCH /blood/setup/tests/:screenTestId': () => ({ isActive: true }),
+  'PUT /blood/donors/:donorId': () => ({ name: 'Mine', gender: 'MALE' }),
+  'POST /blood/donors/:donorId/donations': () => ({ fitNote: 'Mine', bloodGroup: 'O-', units: [{ component: 'PLASMA', volumeMl: 1, expiresOn: '2035-01-01' }], requestKey: key() }),
+  'POST /blood/donors/:donorId/bars': () => ({ reason: 'Mine' }),
+  'POST /blood/donors/:donorId/bars/:barId/end': () => ({ note: 'Mine' }),
+  'POST /blood/units/:bloodUnitId/results': (ids) => ({ results: [{ testId: ids.screenTestId, isReactive: true }] }),
+  'POST /blood/units/:bloodUnitId/group': () => ({ bloodGroup: 'O-' }),
+  'POST /blood/units/:bloodUnitId/clear': () => ({ isSafe: true, statement: 'Mine' }),
+  'POST /blood/units/:bloodUnitId/holds': () => ({ reason: 'Mine' }),
+  'POST /blood/units/:bloodUnitId/holds/:holdId/end': () => ({ note: 'Mine' }),
+  'POST /blood/units/:bloodUnitId/back': () => ({ isGood: true, note: 'Mine' }),
+  'POST /blood/units/:bloodUnitId/place': () => ({ place: 'Mine' }),
+  'POST /blood/units/:bloodUnitId/discard': () => ({ reason: 'Mine' }),
+  'POST /blood/reactions/:reactionId/look': () => ({ finding: 'Mine', sisters: 'BLOCK' }),
+  'POST /blood/samples/:bloodSampleId/cancel': () => ({ reason: 'Mine' }),
+  'POST /blood/requests/:bloodRequestId/matches': (ids) => ({ unitId: ids.bloodUnitId, result: 'COMPATIBLE' }),
+  'POST /blood/requests/:bloodRequestId/release': (ids) => ({ unitId: ids.bloodUnitId, issuedTo: 'Mine' }),
+  'POST /blood/requests/:bloodRequestId/cancel': () => ({ reason: 'Mine' }),
+  'POST /blood/matches/:matchId/issue': () => ({ issuedTo: 'Mine' }),
+  'POST /blood/matches/:matchId/let-go': () => ({ reason: 'Mine' }),
+  'POST /blood/matches/:matchId/return': () => ({ reason: 'Mine' }),
+  'POST /records/:patientId/blood/requests': () => ({ component: 'PLASMA', units: 1, reason: 'Mine', requestKey: key() }),
+  'POST /records/:patientId/blood/requests/:bloodRequestId/decisions': () => ({ kind: 'NO_CROSSMATCH', reason: 'Mine' }),
+  'POST /records/:patientId/blood/requests/:bloodRequestId/release': (ids) => ({ unitId: ids.plasmaId, issuedTo: 'Mine', reason: 'Mine' }),
+  'POST /records/:patientId/blood/requests/:bloodRequestId/cancel': () => ({ reason: 'Mine' }),
+  'POST /records/:patientId/blood/units/:matchId/start': () => ({ patientNo: 1, unitNo: 1, witnessId: 1, witnessPassword: 'Mine' }),
+  'POST /records/:patientId/blood/units/:matchId/readings': () => ({ pulse: 70 }),
+  'POST /records/:patientId/blood/units/:matchId/end': () => ({ volumeMl: 1 }),
+  'POST /records/:patientId/blood/units/:matchId/reaction': () => ({ signs: 'Mine' }),
+  'POST /incidents/:incidentId/assign': (ids) => ({ assigneeId: ids.nurseId }),
+  'POST /incidents/:incidentId/findings': () => ({ text: 'Mine' }),
+  'POST /incidents/:incidentId/tasks': () => ({ title: 'Mine', role: 'NURSE', requestKey: key() }),
+  'POST /incidents/:incidentId/close': () => ({ text: 'Mine' }),
+  'POST /incidents/:incidentId/reopen': () => ({ text: 'Mine' }),
+  'POST /complaints/:complaintId/entries': () => ({ kind: 'NOTE', text: 'Mine' }),
+  'PUT /store/items/:storeItemId': () => ({ name: 'Mine', unit: 'box', category: 'OTHER' }),
+  'POST /store/items/:storeItemId/stock': () => ({ quantity: 1, requestKey: key() }),
+  'POST /store/batches/:storeBatchId/throw-away': () => ({ quantity: 1, reason: 'Mine', requestKey: key() }),
+  'POST /store/movements/:storeMovementId/return': () => ({ quantity: 1, requestKey: key() }),
+  'POST /store/requests/:storeRequestId/approve': (ids) => ({ lines: [{ lineId: ids.storeLineId, quantity: 1 }] }),
+  'POST /store/requests/:storeRequestId/give': (ids) => ({ lines: [{ lineId: ids.storeLineId, quantity: 1 }], requestKey: key() }),
+  'POST /store/requests/:storeRequestId/refuse': () => ({ reason: 'Mine' }),
+  'POST /cleaning/:cleaningId/cancel': () => ({ reason: 'Mine' }),
+  'PUT /packages/:packageId': () => ({ isActive: false }),
+  'PUT /meals/times/:mealId': () => ({ name: 'Mine', startsAt: '10:00' }),
+  'POST /records/:patientId/diet': () => ({ diet: 'SOFT' }),
   'PUT /website/faqs/:faqId': () => ({ question: 'Mine', answer: 'Mine' }),
   'PATCH /website/faqs/:faqId': () => ({ isActive: false }),
   'PUT /website/testimonials/:testimonialId': () => ({ name: 'Mine', text: 'Mine' }),
@@ -320,6 +493,7 @@ const BODIES = {
   'POST /pharmacy/write-offs/:writeOffId/disposal': () => ({ day: '2026-01-01', how: 'Mine' }),
   'POST /admissions/:admissionId/leaving': () => ({ step: 'BELONGINGS' }),
   'PUT /admissions/:admissionId/nurse': (ids) => ({ nurseId: ids.nurseId }),
+  'PUT /admissions/:admissionId/doctor': (ids) => ({ doctorId: ids.colleagueId }),
   'PUT /admissions/:admissionId/home-day': () => ({ homeOn: null }),
   'POST /licences/:licenceId/renew': () => ({ number: 'Mine', authority: 'Mine', issuedOn: '2026-01-01' }),
   'POST /licences/:licenceId/end': () => ({ endedAs: 'GIVEN_UP' }),
@@ -344,11 +518,23 @@ const ROUTES = [
   ...listRoutes(pharmacyRoutes, '/pharmacy'),
   ...listRoutes(purchasingRoutes, '/purchasing'),
   ...listRoutes(theatreRoutes, '/theatre'),
-  ...listRoutes(hrRoutes, '/hr'),
+  ...listRoutes(hrRoutes, '/hr').filter((route) => !route.path.endsWith('/file')), // the shares again, line by line (doctorShare.test.js)
   ...listRoutes(licenceRoutes, '/licences'),
   ...listRoutes(equipmentRoutes, '/equipment'),
+  ...listRoutes(emergencyRoutes, '/emergency'),
+  ...listRoutes(ambulanceRoutes, '/ambulances'),
+  ...listRoutes(bloodRoutes, '/blood'),
+  ...listRoutes(incidentRoutes, '/incidents'),
+  ...listRoutes(complaintRoutes, '/complaints'),
+  ...listRoutes(certificateRoutes, '/certificates'),
+  ...listRoutes(storeRoutes, '/store'),
+  ...listRoutes(cleaningRoutes, '/cleaning'),
+  ...listRoutes(mealRoutes, '/meals'),
+  ...listRoutes(packageRoutes, '/packages'),
+  ...listRoutes(listFileRoutes, '/lists'),
+  ...listRoutes(figuresRoutes, '/figures').filter((route) => !/\/(file|paper)$/.test(route.path)), // the same again, and each writes itself into the log (figures.test.js)
   ...listRoutes(websiteRoutes, '/website'),
-  ...listRoutes(accountsRoutes, '/accounts').filter((route) => route.path !== '/accounts/journal/file'), // a file, not JSON: the journal again
+  ...listRoutes(accountsRoutes, '/accounts').filter((route) => !route.path.endsWith('/file')), // not JSON: the journal again, and the bills (accounts.test.js)
 ];
 
 /** Everything in the database except sign-ins, as one value. */
@@ -364,7 +550,8 @@ async function fingerprint() {
 
 // These are pictures, and take no number: everyone gets their own hospital's.
 const PICTURES = ['/logo', '/website/cover'];
-const LISTS = ROUTES.filter((route) => route.method === 'GET' && !route.path.includes(':') && !PICTURES.includes(route.path)).map((route) => route.path);
+const LISTS = ROUTES.filter((route) => route.method === 'GET' && !route.path.includes(':') && !PICTURES.includes(route.path) && !route.path.endsWith('/file')) // files are not JSON: bringIn.test.js
+  .map((route) => route.path);
 
 /** What every list and report says to the admin of a hospital. */
 async function readAll(admin) {
@@ -429,7 +616,7 @@ test("no list, search or report shows anything of another hospital's", async () 
   const queries = ['', '?search=Secret', `?patientId=${patientId}`, `?doctorId=${doctorId}&departmentId=${departmentId}&ids=${medicineId}`];
   for (const path of LISTS) {
     const statuses = new Set();
-    let hasNames = /^\/(reports|limits$|warnings$|notifications\/unread$|accounts\/(overview|balance-sheet)$|website\/overview$)/.test(path); // figures only
+    let hasNames = /^\/(reports|figures$|limits$|warnings$|notifications\/unread$|accounts\/(overview|balance-sheet)$|website\/overview$|blood\/stock$|incidents\/figures$|lists$)/.test(path); // figures only
     for (const role of ROLES) {
       for (const query of queries) {
         const answer = await mine.people[role].get(`/hospital${path}${query}`);
@@ -465,6 +652,7 @@ const USES = [
   ['RECEPTIONIST', 'POST /appointments/walk-in', ['walkInPatientId', 'doctorId'], (ids) => ({ ...HERE, patientId: ids.walkInPatientId, doctorId: ids.doctorId })],
   ['ADMIN', 'PUT /doctors/:doctorId', ['departmentId'], (ids) => ({ slotMinutes: 15, hours: [], departmentId: ids.departmentId })],
   ['DOCTOR', 'POST /records/:patientId/referrals', ['colleagueId'], (ids) => ({ toDoctorId: ids.colleagueId, reason: 'x', summary: 'x', requestKey: key() })],
+  ['DOCTOR', 'POST /records/:patientId/certificates', ['babyId'], (ids) => ({ kind: 'BIRTH', babyId: ids.babyId, requestKey: key() })],
   ['DOCTOR', 'POST /tasks', ['patientId', 'staffId'], (ids) => ({ title: 'x', assigneeId: ids.staffId, patientId: ids.patientId, requestKey: key() })],
   ['RECEPTIONIST', 'POST /reminders', ['reminderId'], (ids) => ({ kind: 'APPOINTMENT', sourceId: ids.reminderId, outcome: 'NO_ANSWER' })],
   ['RECEPTIONIST', 'POST /patients/:newPatientId/insurance', ['insurerId'], (ids) => ({ insurerId: ids.insurerId, memberNo: '1' })],
@@ -482,6 +670,7 @@ const USES = [
   ['DOCTOR', 'POST /admissions/:admissionId/rounds', ['medicineId'], (ids) => ({ findings: 'x', medicines: [{ medicineId: ids.medicineId, name: 'x' }], editor: key() })],
   ['NURSE', 'POST /admissions/:admissionId/chart/medicines', ['wardPrescribedId'], (ids) => ({ prescribedId: ids.wardPrescribedId, outcome: 'GIVEN', requestKey: key(), again: true })],
   ['NURSE', 'PUT /admissions/:admissionId/nurse', ['nurseId'], (ids) => ({ nurseId: ids.nurseId })],
+  ['RECEPTIONIST', 'PUT /admissions/:admissionId/doctor', ['colleagueId'], (ids) => ({ doctorId: ids.colleagueId })],
   ['NURSE', 'POST /ward-board/handovers', ['wardId'], (ids) => ({ wardId: ids.wardId, lateReason: 'x', requestKey: key() })],
   ['ADMIN', 'PUT /hr/people/:staffId/job', ['departmentId'], (ids) => ({ jobTitle: 'x', kind: 'FULL_TIME', joinedOn: '2020-01-01', departmentId: ids.departmentId })],
   ['ADMIN', 'PUT /hr/people/:staffId/allowance', ['leaveTypeId'], (ids) => ({ leaveTypeId: ids.leaveTypeId, year: 2026, days: 3 })],
@@ -491,7 +680,7 @@ const USES = [
   ['ACCOUNTANT', 'POST /hr/payroll/:payrollId/payments', ['payslipId'], (ids) => ({ payslipIds: [ids.payslipId], method: 'CASH' })],
   ['ADMIN', 'POST /hr/attendance', ['staffId'], (ids) => ({ staffId: ids.staffId, cameAt: '2026-12-01T08:00:00+05:45', leftAt: '2026-12-01T16:00:00+05:45', note: 'x' })],
   ['DOCTOR', 'POST /hr/me/leave', ['leaveTypeId'], (ids) => ({ leaveTypeId: ids.leaveTypeId, fromDay: '2027-06-01', requestKey: key() })],
-  ['DOCTOR', 'POST /theatre/surgeries', ['admissionId', 'roomId', 'doctorId', 'serviceId'], (ids) => ({ admissionId: ids.admissionId, operation: 'x', roomId: ids.roomId, surgeonId: ids.doctorId, serviceId: ids.serviceId, startsAt: at('18:00'), minutes: 30, requestKey: key() })],
+  ['DOCTOR', 'POST /theatre/surgeries', ['admissionId', 'roomId', 'doctorId', 'colleagueId', 'serviceId'], (ids) => ({ admissionId: ids.admissionId, operation: 'x', roomId: ids.roomId, surgeonId: ids.doctorId, anaesthetistId: ids.colleagueId, serviceId: ids.serviceId, startsAt: at('18:00'), minutes: 30, requestKey: key() })],
   ['RECEPTIONIST', 'POST /lab/orders', ['labPatientId', 'testId'], (ids) => ({ patientId: ids.labPatientId, testIds: [ids.testId] })],
   ['DOCTOR', 'POST /appointments/:openVisitId/imaging-orders', ['studyId'], (ids) => ({ studyIds: [ids.studyId] })],
   ['RECEPTIONIST', 'POST /imaging/orders', ['inBedId', 'studyId'], (ids) => ({ patientId: ids.inBedId, studyIds: [ids.studyId] })],
@@ -502,11 +691,44 @@ const USES = [
   ['PHARMACIST', 'POST /purchasing/orders', ['supplierId', 'medicineId'], (ids) => ({ supplierId: ids.supplierId, lines: [{ medicineId: ids.medicineId, quantity: 1, unitCost: 1 }], requestKey: key() })],
   ['PHARMACIST', 'POST /purchasing/deliveries', ['supplierId', 'medicineId'], (ids) => ({ supplierId: ids.supplierId, lines: [{ medicineId: ids.medicineId, batchNo: 'D', expiresOn: '2035-01-01', quantity: 1, unitCost: 1 }], requestKey: key() })],
   ['PHARMACIST', 'POST /purchasing/deliveries', ['purchaseId', 'purchaseLineId'], (ids) => ({ orderId: ids.purchaseId, lines: [{ purchaseLineId: ids.purchaseLineId, batchNo: 'E', expiresOn: '2035-01-01', quantity: 1, unitCost: 1 }], requestKey: key() })],
+  ['RECEPTIONIST', 'POST /ambulances/trips', ['patientId'], (ids) => ({ callerName: 'x', pickUp: 'x', destination: 'x', patientId: ids.patientId, requestKey: key() })],
+  ['RECEPTIONIST', 'POST /ambulances/trips', ['spareAmbulanceId'], (ids) => ({ callerName: 'x', pickUp: 'x', destination: 'x', ambulanceId: ids.spareAmbulanceId, requestKey: key() })],
+  ['RECEPTIONIST', 'POST /emergency', ['patientId', 'tripId'], (ids) => ({ patientId: ids.patientId, tripId: ids.tripId, cameBy: 'WALKED', complaint: 'x', requestKey: key() })],
+  ['RECEPTIONIST', 'POST /emergency/:emergencyId/identify', ['labPatientId'], (ids) => ({ patientId: ids.labPatientId, reason: 'x', anyway: ['DIFFERENT'] })],
+  ['LAB_TECHNICIAN', 'PUT /blood/setup/components', ['serviceId'], (ids) => ({ component: 'PLASMA', serviceId: ids.serviceId })],
+  ['LAB_TECHNICIAN', 'POST /blood/samples', ['patientId'], (ids) => ({ patientId: ids.patientId, label: key(), takenAt: '2026-01-01T08:00:00Z', takenBy: 'x', bloodGroup: 'O+' })],
+  ['LAB_TECHNICIAN', 'POST /blood/units/:plasmaId/results', ['screenTestId'], (ids) => ({ results: [{ testId: ids.screenTestId, isReactive: false }] })],
+  ['LAB_TECHNICIAN', 'POST /blood/reactions/:reactionId/look', [], () => ({ finding: 'x', sisters: 'FREE' })],
+  ['LAB_TECHNICIAN', 'POST /blood/requests/:bloodRequestId/matches', ['plasmaId'], (ids) => ({ unitId: ids.plasmaId, result: 'NOT_NEEDED' })],
+  ['NURSE', 'POST /incidents', ['staffId'], (ids) => ({ kind: 'OTHER', harm: 'NEAR_MISS', happenedAt: '2026-01-01T08:00:00Z', place: 'x', text: 'x', staffId: ids.staffId, requestKey: key() })],
+  ['ADMIN', 'POST /incidents/:incidentId/assign', ['staffId'], (ids) => ({ assigneeId: ids.staffId })],
+  ['RECEPTIONIST', 'POST /complaints', ['staffId', 'departmentId'], (ids) => ({ isPraise: true, about: 'STAFF', text: 'x', staffId: ids.staffId, departmentId: ids.departmentId, requestKey: key() })],
+  ['PHARMACIST', 'POST /store/deliveries', ['supplierId', 'storeItemId'], (ids) => ({ supplierId: ids.supplierId, lines: [{ itemId: ids.storeItemId, quantity: 1, unitCost: 1 }], requestKey: key() })],
+  ['PHARMACIST', 'POST /store/counts', ['storeBatchId'], (ids) => ({ lines: [{ batchId: ids.storeBatchId, counted: 45, expected: 45 }], requestKey: key() })],
+  ['NURSE', 'POST /store/requests', ['wardId', 'storeItemId'], (ids) => ({ wardId: ids.wardId, lines: [{ itemId: ids.storeItemId, quantity: 1 }], requestKey: key() })],
+  ['NURSE', 'POST /store/requests', ['departmentId'], (ids) => ({ departmentId: ids.departmentId, lines: [{ itemId: ids.storeItemId, quantity: 1 }], requestKey: key() })],
+  ['PHARMACIST', 'POST /store/requests/:storeRequestId/approve', ['storeLineId'], (ids) => ({ lines: [{ lineId: ids.storeLineId, quantity: 6 }] })],
+  ['PHARMACIST', 'POST /store/requests/:storeRequestId/give', ['storeLineId'], (ids) => ({ lines: [{ lineId: ids.storeLineId, quantity: 1 }], requestKey: key() })],
+  ['STAFF', 'POST /cleaning', ['freeBedId'], (ids) => ({ kind: 'BED', bedId: ids.freeBedId, requestKey: key() })],
+  ['STAFF', 'POST /cleaning', ['wardId'], (ids) => ({ kind: 'ROUND', wardId: ids.wardId, requestKey: key() })],
+  ['STAFF', 'POST /meals/marks', ['mealId', 'admissionId'], (ids) => ({ mealId: ids.mealId, marks: [{ admissionId: ids.admissionId, isTaken: true }] })],
+  ['ADMIN', 'POST /packages', ['testId', 'studyId', 'serviceId'], (ids) => ({ name: key(), price: 1, testIds: [ids.testId], studyIds: [ids.studyId], services: [{ serviceId: ids.serviceId, quantity: 1 }] })],
+  ['RECEPTIONIST', 'POST /packages/sales', ['patientId', 'packageId'], (ids) => ({ patientId: ids.patientId, packageId: ids.packageId, seenAt: ids.packageSeenAt, anyway: ['ALREADY_ORDERED'], payment: cash({ expectedTotal: 0 }) })],
+  ['ADMIN', 'POST /meals/times', ['serviceId'], (ids) => ({ name: key(), startsAt: '16:00', serviceId: ids.serviceId })],
   ['ADMIN', 'POST /website/posts', ['fileId'], (ids) => ({ kind: 'NEWS', title: 'x', body: 'x', show: 'NO', pictureId: ids.fileId })],
   ['ADMIN', 'POST /website/pages/:pageId/restore', ['versionId'], (ids) => ({ versionId: ids.versionId })],
   ['PHARMACIST', 'POST /pharmacy/reviews', ['consultationId'], (ids) => ({ kind: 'PRESCRIBED', id: ids.consultationId, result: 'FINE' })],
   ['PHARMACIST', 'POST /pharmacy/dispense', ['medicineId', 'patientId'], (ids) => ({ patientId: ids.patientId, lines: [{ medicineId: ids.medicineId, quantity: 1 }], allergiesAsked: true, allergyReason: 'x', payment: cash({ expectedTotal: 1 }) })],
   ['PHARMACIST', 'POST /pharmacy/dispense', ['consultationId', 'prescribedId'], (ids) => ({ consultationId: ids.consultationId, lines: [{ medicineId: ids.medicineId, prescribedId: ids.prescribedId, quantity: 1 }], allergiesAsked: true, allergyReason: 'x', payment: cash({ expectedTotal: 1 }) })],
+  ['DOCTOR', 'POST /records/:patientId/notes', ['patientNoteId'], (ids) => ({ text: 'x', addsToId: ids.patientNoteId, requestKey: key() })],
+  ['DOCTOR', 'POST /theatre/surgeries/:surgeryId/team', ['nurseId'], (ids) => ({ role: 'OTHER', userId: ids.nurseId })],
+  ['DOCTOR', 'POST /theatre/surgeries/:surgeryId/counts', ['nurseId'], (ids) => ({ phase: 'FIRST', items: [{ kind: 'SWAB', counted: 1 }], countedWithId: ids.nurseId, requestKey: key() })],
+  ['DOCTOR', 'POST /theatre/surgeries/:surgeryId/samples/send', ['specimenId', 'testId'], (ids) => ({ sampleIds: [ids.specimenId], testIds: [ids.testId], anyway: ['ALREADY_ORDERED'] })],
+  ['ADMIN', 'POST /tasks/hand-over', ['taskId', 'nurseId'], (ids) => ({ taskIds: [ids.taskId], assigneeId: ids.nurseId })],
+  ['NURSE', 'POST /tasks/:taskId/pass', ['staffId'], (ids) => ({ assigneeId: ids.staffId })],
+  ['RECEPTIONIST', 'POST /appointments/:waitingId/change-doctor', ['colleagueId'], (ids) => ({ doctorId: ids.colleagueId, anyway: ['DOCTOR_NOT_IN'] })],
+  ['RECEPTIONIST', 'POST /appointments/call-next', ['colleagueId'], (ids) => ({ doctorId: ids.colleagueId })],
+  ['RECEPTIONIST', 'POST /admissions/:askedId/admit', ['bedId'], (ids) => ({ bedId: ids.bedId, anyway: ['BED_NOT_CLEAN'] })], // the one the move above left free
 ];
 
 test("another hospital's records can't be used inside my own", async () => {
@@ -514,7 +736,12 @@ test("another hospital's records can't be used inside my own", async () => {
   const stranger = await newPatient(desk, { name: 'Own new patient' });
   const { appointment: booked } = await must(desk.post('/hospital/appointments', { patientId: stranger.id, doctorId: mine.ids.doctorId, startsAt: at('10:00') }));
   Object.assign(mine.ids, { labPatientId: (await newPatient(desk, { name: 'Own lab patient' })).id, newPatientId: stranger.id, walkInPatientId: stranger.id, bookedId: booked.id, openVisitId: (await mine.arrive(stranger.id)).id });
-  const ids = { ...theirs.ids, walkInPatientId: theirs.ids.patientId, labPatientId: theirs.ids.patientId };
+  mine.ids.spareAmbulanceId = (await must(mine.people.ADMIN.post('/hospital/ambulances', { plateNo: 'Own spare' }))).ambulance.id;
+  mine.ids.waitingId = (await mine.arrive((await newPatient(desk, { name: 'Own waiting patient' })).id)).id;
+  const { id: visitId } = await mine.arrive((await newPatient(desk, { name: 'Own patient to admit' })).id);
+  await must(mine.people.DOCTOR.post(`/hospital/appointments/${visitId}/admission`, { reason: 'x' }));
+  mine.ids.askedId = (await prisma.admission.findFirst({ where: { hospitalId: mine.hospitalId, status: 'REQUESTED' } })).id;
+  const ids = { ...theirs.ids, walkInPatientId: theirs.ids.patientId, labPatientId: theirs.ids.patientId, spareAmbulanceId: theirs.ids.ambulanceId };
 
   for (const [role, name, swaps, body] of USES) {
     const [method, path] = name.split(' ');
@@ -527,6 +754,11 @@ test("another hospital's records can't be used inside my own", async () => {
     const allowed = await ask(mine.ids);
     assert.ok(allowed.status < 300, `${name} with my own: ${allowed.status} ${allowed.message}`);
   }
+
+  // One of their nurses is no witness here, though the password is right.
+  const throwAway = (witnessId) => mine.people.PHARMACIST.post(`/hospital/pharmacy/stock/${mine.ids.batchId}/write-off`, { kind: 'OTHER', quantity: 1, reason: 'x', witnessId, witnessPassword: PASSWORD, requestKey: key() });
+  assert.equal((await throwAway(theirs.ids.nurseId)).code, 'WRONG_WITNESS');
+  await must(throwAway(mine.ids.nurseId));
 
   // The key that stops a payment being taken twice is each hospital's own.
   const { requestKey } = await prisma.bill.findUnique({ where: { id: theirs.ids.billId } });

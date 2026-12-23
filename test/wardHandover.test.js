@@ -95,6 +95,37 @@ test('a patient has one nurse at a time, and the turns are kept', async () => {
   assert.deepEqual((await maya.me.get(`${BOARD}/nurses`)).nurses.map((nurse) => nurse.name), ['Maya', 'Rita']);
 });
 
+test('another doctor is responsible: the desk or a doctor says so, both hear it, and the log keeps whose turn it was', async () => {
+  const { admin, desk, maya, doctor, admit } = await newWard();
+  const next = await newDoctor(admin, { name: 'Dr Next' });
+  const { at, id, patientId, admission } = await admit(0);
+  const { doctor: first, patient } = admission;
+  const give = (doctorId, who = desk) => who.put(`${at}/doctor`, { doctorId });
+  const stranger = await newDoctor((await newHospital()).admin);
+  assert.deepEqual([(await give(stranger.id)).status, (await give(maya.id)).status, (await give()).status], [404, 404, 400]);
+  assert.equal((await give(next.id, maya.me)).status, 403);
+
+  const given = await give(next.id);
+  assert.deepEqual([given.message, given.admission.doctor], [`Dr Next is responsible now, instead of ${first.name}`, { id: next.id, name: 'Dr Next' }]);
+  assert.equal((await give(next.id)).status, 200, 'twice is no harm, and no news');
+  for (const { me } of [doctor, next]) {
+    const { rows } = await me.get('/hospital/notifications');
+    assert.deepEqual(rows.map((row) => [row.text, row.page, row.targetId]), [[`Dr Next is responsible for ${patient.name} now`, 'STAY', id]]);
+  }
+
+  assert.equal((await give(doctor.id, doctor.me)).admission.doctor.id, doctor.id, 'a doctor takes them over alone');
+  assert.equal((await give(next.id, doctor.me)).admission.doctor.id, next.id, 'and hands them on');
+  const { rows } = await admin.get(`/hospital/audit?patientId=${patientId}`);
+  assert.deepEqual(rows.filter((row) => row.address.endsWith('/doctor') && row.text !== 'Saved').map((row) => row.text), [
+    `Dr Next is responsible now, instead of ${first.name}`, `${first.name} is responsible now, instead of Dr Next`, `Dr Next is responsible now, instead of ${first.name}`,
+  ]);
+
+  await next.me.post(`${at}/summary`, { diagnosis: 'Fever', editor: key() });
+  assert.equal((await desk.post(`${at}/discharge`, { payment: { method: 'CASH', requestKey: key(), expectedTotal: 100 } })).status, 201);
+  assert.equal((await give(doctor.id)).code, 'NOT_ADMITTED');
+  assert.deepEqual([(await next.me.get(at)).status, (await doctor.me.get(at)).status], [200, 404], 'later it is the patient of the one who had them last');
+});
+
 test('a ward is handed over with what is late and why, and the next nurse signs for it', async () => {
   const { hospitalId, admin, maya, rita, doctor, desk, ward, admit } = await newWard();
   const hand = (values = {}, who = maya.me) => who.post(`${BOARD}/handovers`, { wardId: ward.id, requestKey: key(), ...values });

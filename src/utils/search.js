@@ -1,5 +1,7 @@
 /** What people type into a search box, as the database can look for it. */
 
+import { isId } from './readBody.js';
+
 const NEPALI_ZERO = 0x0966;
 
 /** With Nepali digits written as ordinary ones. */
@@ -7,6 +9,15 @@ export const toPlainDigits = (text) => text.replace(/[०-९]/g, (digit) => Str
 
 /** The words of it. `%`, `_` and `\` mean something to the database, so they are marked as ordinary letters. */
 export const searchWords = (text) => text.split(/\s+/).filter(Boolean).map((word) => word.replace(/[\\%_]/g, '\\$&'));
+
+/** A patient's number as it is typed or scanned from a wristband: "123", "#123" or "No. 123". Null for anything else. */
+export function toPatientNo(text) {
+  const [, digits] = /^(?:#|no\.?)?\s*(\d{1,10})$/i.exec(toPlainDigits(String(text ?? '')).trim()) ?? [];
+  return isId(Number(digits)) ? Number(digits) : null;
+}
+
+/** Whether they said that it is a patient's number, and not a piece of a phone number. */
+export const isMarkedNo = (text) => toPatientNo(text) !== null && !/^\s*[\d०-९]/.test(String(text));
 
 const NUMBER_ONLY = /^[+\d\s().-]+$/;
 

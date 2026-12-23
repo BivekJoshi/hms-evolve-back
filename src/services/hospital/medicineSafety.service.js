@@ -30,6 +30,15 @@ export async function lookUp(hospitalId, lines) {
   });
 }
 
+/** What is in a medicine someone knows by its brand, as the hospital's list says: "Flexon" → ["Ibuprofen", "Paracetamol"]. Only for the very same name. */
+export async function contentsOf(hospitalId, names) {
+  if (!names.length) return [];
+  const listed = await prisma.medicine.findMany({ where: { hospitalId, contains: { not: null } }, select: { name: true, contains: true } });
+  return names.map((name) =>
+    listed.filter((medicine) => plainName(medicine.name) === plainName(name)).flatMap((medicine) => medicine.contains.split(',').map((part) => part.trim())),
+  );
+}
+
 const pairSelect = { id: true, first: true, second: true, effect: true, isActive: true, createdAt: true, createdBy: { select: { name: true } } };
 const isPair = (a, b) => plainName(a.first) === plainName(b.first) && plainName(a.second) === plainName(b.second);
 const isSamePair = (a, b) => isPair(a, b) || isPair(a, { first: b.second, second: b.first });

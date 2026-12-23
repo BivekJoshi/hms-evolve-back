@@ -103,13 +103,21 @@ async function findDossier(hospitalId) {
   return kyb;
 }
 
+const notSubmitted = () => ApiError.badRequest('Only a submitted verification can be reviewed', { code: 'KYB_NOT_SUBMITTED' });
+
 async function findSubmitted(hospitalId) {
   const kyb = await findDossier(hospitalId);
-  if (kyb.status !== 'SUBMITTED') {
-    throw ApiError.badRequest('Only a submitted verification can be reviewed', { code: 'KYB_NOT_SUBMITTED' });
-  }
+  if (kyb.status !== 'SUBMITTED') throw notSubmitted();
   return kyb;
 }
+
+/** Write a decision and what it makes of the hospital. Of two at the same moment the first counts. */
+const decide = (hospitalId, kyb, hospital) =>
+  prisma.$transaction(async (tx) => {
+    const { count } = await tx.hospitalKyb.updateMany({ where: { hospitalId, status: 'SUBMITTED' }, data: kyb });
+    if (!count) throw notSubmitted();
+    await tx.hospital.update({ where: { id: hospitalId }, data: hospital });
+  });
 
 /** Approve: dossier APPROVED and hospital ACTIVE together. Its web page opens with that, which its admins are told. */
 export async function approveKyb(hospitalId, reviewerId) {
@@ -125,16 +133,11 @@ export async function approveKyb(hospitalId, reviewerId) {
 
   const now = new Date();
 
-  await prisma.$transaction([
-    prisma.hospitalKyb.update({
-      where: { hospitalId: kyb.hospitalId },
-      data: { status: 'APPROVED', reviewedById: reviewerId, reviewedAt: now, rejectionReason: null },
-    }),
-    prisma.hospital.update({
-      where: { id: kyb.hospitalId },
-      data: { status: 'ACTIVE', activatedAt: now },
-    }),
-  ]);
+  await decide(
+    kyb.hospitalId,
+    { status: 'APPROVED', reviewedById: reviewerId, reviewedAt: now, rejectionReason: null },
+    { status: 'ACTIVE', activatedAt: now },
+  );
   await notify({ hospitalId: kyb.hospitalId, id: reviewerId }, {
     roles: ['ADMIN'],
     text: `Your hospital is verified. ${isOnline(null) ? 'Its web page is online now: see what it says.' : 'Its web page is ready for you to put online.'}`,
@@ -156,18 +159,11 @@ export async function rejectKyb(hospitalId, reason, reviewerId) {
 
   const kyb = await findSubmitted(hospitalId);
 
-  await prisma.$transaction([
-    prisma.hospitalKyb.update({
-      where: { hospitalId: kyb.hospitalId },
-      data: {
-        status: 'REJECTED',
-        reviewedById: reviewerId,
-        reviewedAt: new Date(),
-        rejectionReason: cleanReason,
-      },
-    }),
-    prisma.hospital.update({ where: { id: kyb.hospitalId }, data: { status: 'PENDING_KYB' } }),
-  ]);
+  await decide(
+    kyb.hospitalId,
+    { status: 'REJECTED', reviewedById: reviewerId, reviewedAt: new Date(), rejectionReason: cleanReason },
+    { status: 'PENDING_KYB' },
+  );
 
   return getKybReview(kyb.hospitalId);
 }

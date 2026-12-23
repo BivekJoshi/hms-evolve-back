@@ -7,14 +7,16 @@ import { isDay, onDay } from '../../utils/localTime.js';
 import { paginate } from '../../utils/pagination.js';
 import { readMethod } from '../../utils/paymentMethod.js';
 import { isId, readId, readPrice, readText, readWholeNumber } from '../../utils/readBody.js';
-import { searchWords, toPlainDigits } from '../../utils/search.js';
-import { findAppointment } from './appointment.service.js';
+import { isMarkedNo, searchWords, toPlainDigits } from '../../utils/search.js';
+import { findAppointment, justChanged } from './appointment.service.js';
 import { lockDeposit, payFromDeposit, refundToDeposit, splitDeposit } from './deposit.service.js';
 import { readLetterhead } from './letterhead.service.js';
-import { getPatient } from './patient.service.js';
+import { getPatient, searchPatients } from './patient.service.js';
 import { insuranceDiscounts } from './patientInsurance.service.js';
 import { listServices } from './priceList.service.js';
+import { dropReturnedBlood } from './stayAccount.service.js';
 import { listTaxRules } from './taxRule.service.js';
+import { readWorkDoctors, toWorkDoctor } from './workDoctor.service.js';
 
 /**
  * Bills. A bill is made when the money is taken, in full, and never changes: a
@@ -59,7 +61,7 @@ export function hideNames(user, lines, { merge = false, show = [] } = {}) {
 const isFromDesk = (order) => Boolean(order) && !permissionsOf(order.orderedBy.role).includes('consultation:write');
 
 /** A bill as this person may see it. Tests the front desk ordered itself keep their names. */
-export function toBill(user, { lines, refund, createdBy, dispense, labOrder, imagingOrder, ...bill }) {
+export function toBill(user, { lines, refund, createdBy, dispense, labOrder, imagingOrder, packageSale, ...bill }) {
   const money = (row, fields) => Object.fromEntries(fields.map((field) => [field, Number(row[field])]));
   return {
     ...bill,
@@ -68,25 +70,27 @@ export function toBill(user, { lines, refund, createdBy, dispense, labOrder, ima
     isPharmacy: Boolean(dispense),
     labOrderId: labOrder?.id ?? null,
     imagingOrderId: imagingOrder?.id ?? null,
+    package: packageSale ?? null,
     lines: hideNames(
       user,
-      lines.map((line) => ({ ...line, ...money(line, ['unitPrice', 'amount']) })),
+      lines.map((line) => ({ ...toWorkDoctor(line), ...money(line, ['unitPrice', 'amount']) })),
       { merge: Boolean(bill.admissionId), show: [...(isFromDesk(labOrder) ? ['LAB'] : []), ...(isFromDesk(imagingOrder) ? ['IMAGING'] : [])] },
     ),
     refund: refund && { ...refund, ...money(refund, ['amount', 'toDeposit']), createdBy: refund.createdBy.name },
   };
 }
 
-/** `[{ serviceId, quantity }]` as bill lines, at today's prices. */
+/** `[{ serviceId, quantity, carriedOutById }]` as bill lines, at today's prices. */
 async function readServiceLines(hospitalId, items = []) {
   if (!Array.isArray(items) || items.length > MAX_ITEMS) throw ApiError.badRequest(`Add at most ${MAX_ITEMS} services to a bill`);
   if (!items.length) return [];
-  const priceList = new Map((await listServices(hospitalId, { activeOnly: true })).map((service) => [service.id, service]));
-  return items.map((item) => {
+  const [services, doctorIds] = await Promise.all([listServices(hospitalId, { activeOnly: true }), readWorkDoctors(hospitalId, items.map((item) => item?.carriedOutById))]);
+  const priceList = new Map(services.map((service) => [service.id, service]));
+  return items.map((item, index) => {
     const service = priceList.get(item?.serviceId);
     if (!service) throw ApiError.badRequest('A service on this bill is no longer on the price list');
     const quantity = readWholeNumber(item.quantity ?? 1, 'Quantity', { min: 1, max: 1000 });
-    return { kind: 'SERVICE', serviceId: service.id, description: service.name, quantity, unitPrice: service.price };
+    return { kind: 'SERVICE', serviceId: service.id, description: service.name, quantity, unitPrice: service.price, carriedOutById: doctorIds[index] };
   });
 }
 
@@ -114,15 +118,16 @@ async function readDiscount(user, patientId, subtotal, payment) {
 }
 
 /**
- * Check a payment and work out its bill. `consultation` is `{ doctorName, fee }`
- * when the fee is part of it, `otherLines` medicines given out, lab tests or a
+ * Check a payment and work out its bill. `consultation` is `{ doctorName, fee, followsId }`
+ * when the fee is part of it (consultationDue), `otherLines` medicines given out, lab tests or a
  * hospital stay's account. `payment` is what the desk sent:
- * `{ services, discount, discountReason, insuranceId, fromDeposit, method, reference, requestKey, expectedTotal }`.
- * Taking it needs `permission`.
+ * `{ services, fullFee, discount, discountReason, insuranceId, fromDeposit, method, reference, requestKey, expectedTotal }`.
+ * Taking it needs `permission`. `discountOf(subtotal)` is for a discount that comes with what is
+ * sold (packageSale.service.js): `{ discount, discountReason }`, and then nobody gives another.
  */
 export async function prepareBill(
   user,
-  { patientId = null, customerName = null, appointmentId = null, admissionId = null, consultation, otherLines = [], payment, permission = 'bill:create' },
+  { patientId = null, customerName = null, appointmentId = null, admissionId = null, consultation, otherLines = [], payment, permission = 'bill:create', discountOf = null },
 ) {
   if (!permissionsOf(user.role).includes(permission)) throw ApiError.forbidden('You do not have permission to take payments', { code: 'NOT_ALLOWED' });
 
@@ -132,13 +137,14 @@ export async function prepareBill(
     listTaxRules(user.hospitalId, { activeOnly: true }),
   ]);
   const lines = [
-    ...(consultation ? [{ kind: 'CONSULTATION', description: `Consultation: ${consultation.doctorName}`, quantity: 1, unitPrice: consultation.fee }] : []),
+    ...(consultation ? [{ kind: 'CONSULTATION', description: `${consultation.followsId ? 'Follow-up' : 'Consultation'}: ${consultation.doctorName}`, quantity: 1, unitPrice: consultation.fee }] : []),
     ...serviceLines,
     ...otherLines,
   ];
   if (!lines.length) throw ApiError.badRequest('Add at least one service to the bill');
 
-  const { discount, ...discountDetails } = await readDiscount(user, patientId, calculateBill(lines, []).subtotal, payment);
+  const { subtotal } = calculateBill(lines, []);
+  const { discount, ...discountDetails } = discountOf ? discountOf(subtotal) : await readDiscount(user, patientId, subtotal, payment);
   const { medicineTotal, ...sums } = calculateBill(lines, rules, discount);
   if (discount > sums.subtotal) throw ApiError.badRequest('The discount is more than the bill');
   if (sums.total > 99_999_999) throw ApiError.badRequest('This bill is too large');
@@ -159,6 +165,7 @@ export async function prepareBill(
     user,
     medicineTotal,
     paysConsultation: Boolean(consultation),
+    followsId: consultation?.followsId ?? null,
     data: {
       ...sums,
       fromDeposit,
@@ -190,7 +197,7 @@ export async function startBill(tx, { data, medicineTotal }) {
  * paid for, then token counter, then hospital. Inside a larger transaction, call
  * this last, and startBill() first.
  */
-export async function issueBill(tx, { user, data, medicineTotal, paysConsultation }) {
+export async function issueBill(tx, { user, data, medicineTotal, paysConsultation, followsId }) {
   if (paysConsultation) await tx.$queryRaw`SELECT id FROM appointments WHERE id = ${data.appointmentId} FOR UPDATE`;
   const { lastBillNo: billNo } = await tx.hospital.update({
     where: { id: data.hospitalId },
@@ -200,7 +207,7 @@ export async function issueBill(tx, { user, data, medicineTotal, paysConsultatio
   const { id } = await tx.bill.create({ data: { ...data, billNo }, select: { id: true } });
 
   if (paysConsultation) {
-    const { count } = await tx.appointment.updateMany({ where: { id: data.appointmentId, paidBillId: null }, data: { paidBillId: id } });
+    const { count } = await tx.appointment.updateMany({ where: { id: data.appointmentId, paidBillId: null }, data: { paidBillId: id, followsId } });
     if (!count) throw ApiError.conflict('This consultation has already been paid for.', { code: 'ALREADY_PAID' });
   }
   if (data.fromDeposit > 0) {
@@ -237,9 +244,21 @@ export async function oncePerPayment(user, payment, { write, repeated }) {
   }
 }
 
-/** The fee still to pay for an appointment, as prepareBill() takes it; null when there is nothing due. */
-export const consultationDue = (appointment) =>
-  appointment.paymentDue ? { doctorName: appointment.doctor.name, fee: appointment.consultationFee } : null;
+/**
+ * The fee still to pay for an appointment, as prepareBill() takes it; null when there is
+ * nothing due. With `payment.fullFee` the desk asks the full fee of a patient who comes
+ * back within the days of a follow-up (followUp.service.js), but with something new.
+ */
+export function consultationDue({ doctor, consultationFee, followUp, paymentDue }, payment) {
+  if (payment?.fullFee === true && followUp?.fullFee) return { doctorName: doctor.name, fee: followUp.fullFee, followsId: null };
+  return paymentDue ? { doctorName: doctor.name, fee: consultationFee, followsId: followUp?.id ?? null } : null;
+}
+
+/** The fee was worked out for this doctor and this day. Locks the visit, so nobody moves it while it is paid. */
+async function assertStill(tx, { id, doctor, startsAt }) {
+  await tx.$queryRaw`SELECT id FROM appointments WHERE id = ${id} FOR UPDATE`;
+  if (!(await tx.appointment.count({ where: { id, doctorId: doctor.id, startsAt } }))) throw justChanged();
+}
 
 /** Take a payment: for a booked appointment (its fee is added if due), for services, or both. */
 export function createBill(user, body) {
@@ -253,11 +272,12 @@ export function createBill(user, body) {
       const prepared = await prepareBill(user, {
         patientId: patient.id,
         appointmentId: appointment?.id,
-        consultation: appointment && consultationDue(appointment),
+        consultation: appointment && consultationDue(appointment, body),
         payment: body,
       });
       const id = await prisma.$transaction(async (tx) => {
         await startBill(tx, prepared);
+        if (prepared.paysConsultation) await assertStill(tx, appointment);
         return issueBill(tx, prepared);
       });
       return getBill(user, id);
@@ -308,8 +328,36 @@ export async function readTakings(hospitalId, createdAt) {
 }
 
 /**
+ * The same money person by person, for handing over what each one took: `[{ id, name,
+ * amounts: { CASH: 1200 } }]`. What they gave back is taken off.
+ */
+async function readTakers(hospitalId, { gte, lt }) {
+  const sums = await prisma.$queryRaw`
+    SELECT u.id, u.name, moved.method::text AS method, SUM(moved.amount)::float AS amount
+    FROM (
+      SELECT created_by_id, method, total - from_deposit AS amount
+      FROM bills WHERE hospital_id = ${hospitalId} AND created_at >= ${gte} AND created_at < ${lt}
+      UNION ALL
+      SELECT created_by_id, method, to_deposit - amount
+      FROM refunds WHERE hospital_id = ${hospitalId} AND created_at >= ${gte} AND created_at < ${lt}
+      UNION ALL
+      SELECT created_by_id, method, amount
+      FROM deposit_entries WHERE hospital_id = ${hospitalId} AND created_at >= ${gte} AND created_at < ${lt} AND change IN ('PAID_IN', 'PAID_OUT')
+    ) moved JOIN users u ON u.id = moved.created_by_id
+    WHERE moved.method <> 'DEPOSIT'
+    GROUP BY u.id, moved.method ORDER BY u.name, u.id`;
+  const people = new Map();
+  for (const { id, name, method, amount } of sums) {
+    if (!people.has(id)) people.set(id, { id, name, amounts: {} });
+    people.get(id).amounts[method] = amount;
+  }
+  return [...people.values()];
+}
+
+/**
  * Bills, newest first, by day and by bill number or patient. With a day, also
- * what was taken and given back that day by payment method, for closing the till.
+ * what was taken and given back that day by payment method, for closing the till,
+ * and who took it.
  */
 export async function listBills(user, query) {
   const search = toPlainDigits(query.search?.toString().trim() ?? '');
@@ -324,22 +372,25 @@ export async function listBills(user, query) {
             { AND: words.map((word) => ({ patient: { name: { contains: word, mode: 'insensitive' } } })) },
             { AND: words.map((word) => ({ customerName: { contains: word, mode: 'insensitive' } })) },
             ...(isId(Number(search)) ? [{ billNo: Number(search) }] : []),
+            ...(isMarkedNo(search) ? [{ patient: searchPatients({ search }) }] : []),
           ],
         }
       : {}),
   };
 
-  const [page, takings] = await Promise.all([
+  const [page, takings, takers] = await Promise.all([
     paginate(query, {
       count: () => prisma.bill.count({ where }),
       find: (range) => prisma.bill.findMany({ where, ...range, select: billSelect, orderBy: { id: 'desc' } }),
     }),
     day ? readTakings(user.hospitalId, day) : null,
+    day ? readTakers(user.hospitalId, day) : null,
   ]);
   return {
     ...page,
     rows: page.rows.map((bill) => toBill(user, bill)),
     takings,
+    takers,
   };
 }
 
@@ -376,7 +427,10 @@ export async function startRefund(tx, { data, patientId }) {
 }
 
 export async function writeRefund(tx, { user, data, patientId, rest }) {
-  await tx.refund.create({ data });
+  // Who saw the patient, while the bill still says so: the doctor's share of it goes back with the fee.
+  const visit = await tx.appointment.findFirst({ where: { paidBillId: data.billId, status: 'COMPLETED' }, select: { doctorId: true, consultation: { select: { doctorId: true, finishedAt: true } } } });
+  const seenBy = visit?.consultation?.finishedAt ? visit.consultation.doctorId : visit?.doctorId;
+  await tx.refund.create({ data: { ...data, visitDoctorId: seenBy ?? null } });
   if (data.toDeposit > 0) await refundToDeposit(tx, user, { patientId, billId: data.billId, rest });
 }
 
@@ -395,28 +449,34 @@ export async function refundBill(user, id, body) {
   try {
     await prisma.$transaction(async (tx) => {
       await startRefund(tx, refund);
-      const [paidFor] = await tx.$queryRaw`SELECT status FROM appointments WHERE paid_bill_id = ${id} FOR UPDATE`;
-      if (paidFor?.status === 'CHECKED_IN') {
+      const [paidFor] = await tx.$queryRaw`SELECT status, EXISTS (SELECT 1 FROM emergency_visits e WHERE e.appointment_id = a.id) AS "isEmergency" FROM appointments a WHERE paid_bill_id = ${id} FOR UPDATE`;
+      // In an emergency they are seen whether it is paid or not.
+      if (paidFor?.status === 'CHECKED_IN' && !paidFor.isEmergency) {
         throw ApiError.conflict('This patient is waiting to be seen. Cancel the appointment first, then refund.', { code: 'PATIENT_WAITING' });
       }
-      const [order] = await tx.$queryRaw`SELECT id, status FROM lab_orders WHERE paid_bill_id = ${id} FOR UPDATE`;
-      if (order?.status === 'SAMPLED') {
+      const [order] = await tx.$queryRaw`SELECT id, status, pay_later AS "payLater" FROM lab_orders WHERE paid_bill_id = ${id} FOR UPDATE`;
+      if (order?.status === 'SAMPLED' && !order.payLater) {
         throw ApiError.conflict('The lab is working on these tests. They can be refunded before a sample is taken, or once they are done.', { code: 'LAB_WORKING' });
       }
-      const [pictures] = await tx.$queryRaw`SELECT id, status, EXISTS (SELECT 1 FROM imaging_order_studies s WHERE s.order_id = o.id AND s.taken_at IS NOT NULL) AS started
+      const [pictures] = await tx.$queryRaw`SELECT id, status, pay_later AS "payLater", EXISTS (SELECT 1 FROM imaging_order_studies s WHERE s.order_id = o.id AND s.taken_at IS NOT NULL) AS started
         FROM imaging_orders o WHERE paid_bill_id = ${id} FOR UPDATE`;
-      if (pictures?.started && pictures.status !== 'DONE') {
+      if (pictures?.started && !pictures.payLater && pictures.status !== 'DONE') {
         throw ApiError.conflict('Radiology is working on this order. It can be refunded before a picture is taken, or once it is done.', { code: 'RADIOLOGY_WORKING' });
       }
       await writeRefund(tx, refund);
+      const stay = await tx.admission.findFirst({ where: { paidBillId: id }, select: { id: true } });
       await tx.admission.updateMany({ where: { paidBillId: id }, data: { paidBillId: null } });
+      if (stay) await dropReturnedBlood(tx, user, stay.id);
       await tx.appointment.updateMany({ where: { paidBillId: id }, data: { paidBillId: null } });
+      await tx.labOrder.updateMany({ where: { laterBillId: id }, data: { laterBillId: null } });
+      await tx.imagingOrder.updateMany({ where: { laterBillId: id }, data: { laterBillId: null } });
+      await tx.ambulanceTrip.updateMany({ where: { paidBillId: id }, data: { paidBillId: null } });
       if (order) {
-        const status = order.status === 'WAITING' ? 'UNPAID' : order.status;
+        const status = order.status === 'WAITING' && !order.payLater ? 'UNPAID' : order.status;
         await tx.labOrder.update({ where: { id: order.id }, data: { paidBillId: null, status } });
       }
       if (pictures) {
-        const status = pictures.status === 'WAITING' ? 'UNPAID' : pictures.status;
+        const status = pictures.status === 'WAITING' && !pictures.payLater ? 'UNPAID' : pictures.status;
         await tx.imagingOrder.update({ where: { id: pictures.id }, data: { paidBillId: null, status } });
       }
     });

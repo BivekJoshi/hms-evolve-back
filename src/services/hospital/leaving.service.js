@@ -1,4 +1,5 @@
 import { LeavingStep } from '@prisma/client';
+import { permissionsOf } from '../../config/permissions.js';
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { readChoice, readText } from '../../utils/readBody.js';
@@ -46,16 +47,26 @@ async function readSteps(db, admissionId) {
   };
 }
 
+/** What still runs or lies ready at the bedside. Only those who give blood are told that it is blood. */
+async function readBedside(user, patientId) {
+  const [running, out] = await Promise.all([
+    prisma.transfusion.count({ where: { patientId, endedAt: null } }),
+    prisma.bloodMatch.count({ where: { request: { patientId }, issuedAt: { not: null }, endedAt: null, transfusion: null } }),
+  ]);
+  return { isRunning: running > 0, ...(permissionsOf(user.role).includes('blood:give') ? { blood: { running, out } } : {}) };
+}
+
 /** For the page of a stay; null before there is a bed. */
-export async function readLeaving(admission) {
+export async function readLeaving(user, admission) {
   if (!LISTED.includes(admission.status)) return null;
   const waiting = { admissionId: admission.id };
-  const [{ medicines, steps }, tests, pictures] = await Promise.all([
+  const [{ medicines, steps }, bedside, tests, pictures] = await Promise.all([
     readSteps(prisma, admission.id),
+    admission.status === 'ADMITTED' ? readBedside(user, admission.patient.id) : { isRunning: false },
     prisma.labOrder.count({ where: { ...waiting, status: { in: ['WAITING', 'SAMPLED'] } } }),
     prisma.imagingOrder.count({ where: { ...waiting, status: { in: ['WAITING', 'TAKEN'] } } }),
   ]);
-  return { medicines, steps, resultsToCome: tests + pictures };
+  return { medicines, steps, ...bedside, resultsToCome: tests + pictures };
 }
 
 /** The steps nobody has ticked, for the stay to remember. */

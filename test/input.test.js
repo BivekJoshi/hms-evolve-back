@@ -2,7 +2,7 @@ import './env.js';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { sendPrivateFile } from '../src/lib/documentFile.js';
-import { browser, newHospital, startApp, stopApp } from './helpers.js';
+import { browser, newDoctor, newHospital, newPatient, newStaff, startApp, stopApp } from './helpers.js';
 
 before(startApp);
 after(stopApp);
@@ -41,5 +41,26 @@ test('nothing at all, or a year that can only be a slip of the keys, gets a clea
     assert.equal((await admin.get(`/hospital/hr/roster?from=${day}`)).status, 200, 'this week instead');
     assert.equal((await admin.get(`/hospital/appointments?day=${day}`)).status < 500, true);
     assert.equal((await admin.post('/hospital/patients', { name: 'Ram', gender: 'MALE', dateOfBirth: day })).status, 400);
+  }
+
+  const { me: desk } = await newStaff(admin, 'RECEPTIONIST');
+  const booking = { patientId: (await newPatient(desk)).id, doctorId: (await newDoctor(admin)).id };
+  for (const startsAt of ['+275760-09-13T00:00:00Z', '-000001-01-01T00:00:00Z', '0026-12-17T10:00:00Z']) {
+    const { status, message } = await desk.post('/hospital/appointments', { ...booking, startsAt });
+    assert.deepEqual([status, message], [400, 'The appointment time must be a date and time'], startsAt);
+  }
+});
+
+test('the same thing sent twice at once is refused in words, not in the names of columns', async () => {
+  const { admin } = await newHospital();
+  const medicine = { name: 'Amoxicillin', strength: '500 mg', form: 'CAPSULE', price: 5, saleRule: 'PRESCRIPTION' };
+  const { me: pharmacist } = await newStaff(admin, 'PHARMACIST');
+  for (const [who, path, body] of [
+    [admin, '/hospital/departments', { name: 'Medicine' }],
+    [pharmacist, '/hospital/pharmacy/medicines', medicine],
+  ]) {
+    const answers = await Promise.all([1, 2, 3, 4].map(() => who.post(path, body)));
+    assert.deepEqual(answers.map((answer) => answer.status).sort(), [201, 409, 409, 409], path);
+    for (const { status, message } of answers) if (status === 409) assert.doesNotMatch(message, /_/, path);
   }
 });

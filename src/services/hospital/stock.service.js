@@ -2,9 +2,11 @@ import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { toPaisa, toRupees } from '../../utils/billMath.js';
 import { fromDateColumn, localDay, toDateColumn } from '../../utils/localTime.js';
-import { readDay, readPrice, readText, readWholeNumber } from '../../utils/readBody.js';
-import { lockIfControlled, needWitness, writeInRegister } from './controlled.service.js';
+import { inPortions } from '../../utils/inPortions.js';
+import { readDay, readFields, readId, readPrice, readText, readWholeNumber } from '../../utils/readBody.js';
+import { lockControlled, lockIfControlled, needWitness, writeInRegister, writeManyInRegister } from './controlled.service.js';
 import { findMedicine, fullName, getMedicine, medicineSelect, withAvailable } from './medicine.service.js';
+import { lineCost } from './purchase.service.js';
 
 /**
  * Stock, batch by batch. Every change goes through move(), which writes the new
@@ -81,14 +83,42 @@ export async function addToBatch(tx, user, { medicineId, batchNo, expiresOn, qua
   return id;
 }
 
+export const STOCK_FIELDS = {
+  batchNo: (body) => readText(body, 'batchNo', 'Batch number', { maxLength: 60, required: true }),
+  expiresOn: (body) => {
+    const expiresOn = readDay(body.expiresOn, 'The expiry date');
+    if (expiresOn < localDay()) throw ApiError.badRequest('This batch has already expired');
+    return expiresOn;
+  },
+  quantity: (body) => readWholeNumber(body.quantity, 'Quantity', { min: 1, max: MAX_QUANTITY }),
+  unitCost: (body) => (body.unitCost === undefined || body.unitCost === null || body.unitCost === '' ? null : readPrice(body.unitCost, 'Cost')),
+};
+
+/** The same as addToBatch() for many batches at once, none of which is there yet: `[{ medicineId, batchNo, expiresOn, quantity, unitCost }]`. The cost of one may be finer than a paisa, as in a delivery. */
+export async function addNewBatches(tx, user, lines, reason) {
+  const { hospitalId } = user;
+  const controlled = await lockControlled(tx, lines.map((line) => line.medicineId));
+  await inPortions(lines, async (portion) => {
+    const batches = await tx.stockBatch.createManyAndReturn({
+      data: portion.map((line) => ({
+        hospitalId, medicineId: line.medicineId, batchNo: line.batchNo, expiresOn: toDateColumn(line.expiresOn),
+        quantity: line.quantity, unitCost: line.unitCost === null ? null : toRupees(toPaisa(line.unitCost)), value: toRupees(lineCost(line)),
+      })),
+      select: { id: true, medicineId: true, quantity: true, value: true },
+    });
+    const movements = await tx.stockMovement.createManyAndReturn({
+      data: batches.map(({ id, quantity, value }) => ({ hospitalId, batchId: id, change: 'RECEIVED', quantity, balance: quantity, value, reason, createdById: user.id })),
+      select: { id: true, batchId: true, quantity: true },
+    });
+    const medicineOf = new Map(batches.map((batch) => [batch.id, batch.medicineId]));
+    await writeManyInRegister(tx, user, controlled, movements.map((movement) => ({ ...movement, medicineId: medicineOf.get(movement.batchId) })));
+  });
+}
+
 /** Stock that came without a supplier's invoice, such as what was on the shelf at the start. Deliveries are delivery.service.js. `requestKey` makes the same one sent twice count once. */
 export async function receiveStock(user, body) {
-  const medicine = await findMedicine(user.hospitalId, Number(body.medicineId) || 0);
-  const batchNo = readText(body, 'batchNo', 'Batch number', { maxLength: 60, required: true });
-  const expiresOn = readDay(body.expiresOn, 'The expiry date');
-  if (expiresOn < localDay()) throw ApiError.badRequest('This batch has already expired');
-  const quantity = readWholeNumber(body.quantity, 'Quantity', { min: 1, max: MAX_QUANTITY });
-  const unitCost = body.unitCost === undefined || body.unitCost === null || body.unitCost === '' ? null : readPrice(body.unitCost, 'Cost');
+  const medicine = await findMedicine(user.hospitalId, readId(Number(body.medicineId), 'Choose a medicine'));
+  const { batchNo, expiresOn, quantity, unitCost } = readFields(STOCK_FIELDS, body);
   const requestKey = readText(body, 'requestKey', 'The delivery key', { maxLength: 64, required: true });
 
   const alreadyReceived = () =>
@@ -132,26 +162,34 @@ export async function correctStock(user, batchId, body) {
 }
 
 /**
- * Take medicines off the shelf: the batch that expires first goes first, and one
- * that has expired or is put aside never does. `wanted` is `[{ medicine, quantity, ...rest }]`;
- * the answer is one entry per batch used, with `batchId`, its `cost` and the `rest`.
- *
- * Batches are locked in one order (by medicine, then expiry), so two sales of the
- * same medicines can't wait on each other. `register` is what the register of
- * controlled medicines needs to know.
+ * What there is to give out of these medicines, locked until the transaction ends:
+ * `shelf` has the batches of each, `controlled` says which are controlled. Whoever
+ * changes several batches calls this first, and before taking the hospital's next
+ * number. Everyone locks in this one order (by medicine, then expiry), so a sale, a
+ * delivery and a return of the same medicines can't wait on each other.
  */
-export async function takeFromStock(tx, user, wanted, register = {}) {
-  const ids = [...new Set(wanted.map(({ medicine }) => medicine.id))].sort((a, b) => a - b);
+export async function lockShelf(tx, medicineIds) {
   const shelf = new Map();
   const controlled = new Set();
-  for (const id of ids) {
+  for (const id of [...new Set(medicineIds)].sort((a, b) => a - b)) {
     if (await lockIfControlled(tx, id)) controlled.add(id);
     shelf.set(id, await tx.$queryRaw`
       SELECT id, quantity, held, medicine_id, value, unit_cost FROM stock_batches
       WHERE medicine_id = ${id} AND quantity > held AND expires_on >= ${localDay()}::date
       ORDER BY expires_on, id FOR UPDATE`);
   }
+  return { shelf, controlled };
+}
 
+/**
+ * Take medicines off the shelf: the batch that expires first goes first, and one
+ * that has expired or is put aside never does. `wanted` is `[{ medicine, quantity, ...rest }]`;
+ * the answer is one entry per batch used, with `batchId`, its `cost` and the `rest`.
+ *
+ * `register` is what the register of controlled medicines needs to know.
+ */
+export async function takeFromStock(tx, user, wanted, register = {}) {
+  const { shelf, controlled } = await lockShelf(tx, wanted.map(({ medicine }) => medicine.id));
   const taken = [];
   for (const { medicine, quantity, ...rest } of wanted) {
     const batches = shelf.get(medicine.id);
@@ -175,6 +213,7 @@ export async function takeFromStock(tx, user, wanted, register = {}) {
 
 /** Put returned medicines back in the batches they came from, for what they cost when they went out. */
 export async function putBack(tx, user, lines, reason, register = {}) {
+  await lockShelf(tx, lines.map((line) => line.medicineId));
   for (const { medicineId, batchId, quantity, cost } of [...lines].sort((a, b) => a.medicineId - b.medicineId || a.batchId - b.batchId)) {
     const isControlled = await lockIfControlled(tx, medicineId);
     await move(tx, user, await lockBatch(tx, batchId), { change: 'RETURNED', quantity, value: Number(cost), reason, register: isControlled ? register : null });

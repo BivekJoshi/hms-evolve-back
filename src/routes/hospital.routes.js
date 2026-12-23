@@ -10,7 +10,7 @@ import {
 } from '../controllers/hospital/appointment.controller.js';
 import { askForBed } from '../controllers/hospital/admission.controller.js';
 import { getAudit } from '../controllers/hospital/audit.controller.js';
-import { addBill, getBillingOptions, getBills, getOneBill, refund } from '../controllers/hospital/bill.controller.js';
+import { addBill, getBillingOptions, getBills, getOneBill, putLineDoctor, refund } from '../controllers/hospital/bill.controller.js';
 import { addService, editService, getServices } from '../controllers/hospital/priceList.controller.js';
 import { getColleagues, getReferrals } from '../controllers/hospital/patientRecord.controller.js';
 import { addTaxRule, editTaxRule, getTaxRules } from '../controllers/hospital/taxRule.controller.js';
@@ -53,12 +53,13 @@ import {
 import { cancelFromVisit as cancelImaging, orderFromVisit as orderImaging } from '../controllers/hospital/imaging.controller.js';
 import { cancelFromVisit, orderFromVisit } from '../controllers/hospital/labOrder.controller.js';
 import { deleteLogo, editLetterhead, getLetterhead, putLogo, viewLogo } from '../controllers/hospital/letterhead.controller.js';
+import { getPregnancies } from '../controllers/hospital/maternity.controller.js';
 import { getNotices, getUnread, markRead } from '../controllers/hospital/notice.controller.js';
-import { addPatient, editPatient, getOnePatient, getPatients } from '../controllers/hospital/patient.controller.js';
+import { addPatient, editPatient, getFollowUps, getOnePatient, getPatients } from '../controllers/hospital/patient.controller.js';
 import { addTemplate, checkForVisit, dropTemplate, getTemplates } from '../controllers/hospital/prescribing.controller.js';
 import { callNext, callPatient, getWaitingRoom, turnOffBoard, turnOnBoard } from '../controllers/hospital/queue.controller.js';
 import { addCall, getCalls, getReminders } from '../controllers/hospital/reminder.controller.js';
-import { getBedReport, getDepositReport, getIncome, getMedicineReport, getTheatreReport, getWaitingReport } from '../controllers/hospital/report.controller.js';
+import { getBedReport, getDepositReport, getEmergencyReport, getIncome, getMedicineReport, getTheatreReport, getWaitingReport } from '../controllers/hospital/report.controller.js';
 import { addStaff, dropStaffTwoStep, editStaff, getStaff, getStaffAccess, signStaffOut } from '../controllers/hospital/staff.controller.js';
 import {
   addConsultationNote,
@@ -78,10 +79,22 @@ import { idParam } from '../middleware/idParam.js';
 import { kybGate } from '../middleware/kybGate.js';
 import { receiveDocument } from '../middleware/upload.js';
 import admissionRoutes from './admission.routes.js';
+import certificateRoutes from './certificate.routes.js';
 import imagingRoutes from './imaging.routes.js';
 import labRoutes from './lab.routes.js';
+import bloodRoutes from './blood.routes.js';
+import complaintRoutes from './complaint.routes.js';
+import cleaningRoutes from './cleaning.routes.js';
 import equipmentRoutes from './equipment.routes.js';
+import ambulanceRoutes from './ambulance.routes.js';
+import emergencyRoutes from './emergency.routes.js';
+import figuresRoutes from './figures.routes.js';
+import incidentRoutes from './incident.routes.js';
+import mealRoutes from './meal.routes.js';
+import packageRoutes from './package.routes.js';
+import storeRoutes from './store.routes.js';
 import licenceRoutes from './licence.routes.js';
+import listRoutes from './list.routes.js';
 import pharmacyRoutes from './pharmacy.routes.js';
 import purchasingRoutes from './purchasing.routes.js';
 import recordRoutes from './record.routes.js';
@@ -95,7 +108,7 @@ import websiteRoutes from './website.routes.js';
 const router = Router();
 
 router.use(requireAuth, requireHospital);
-for (const name of ['documentId', 'accountId', 'staffId', 'departmentId', 'doctorId', 'timeOffId', 'patientId', 'appointmentId', 'taxRuleId', 'serviceId', 'billId', 'allergyId', 'orderId', 'imagingOrderId', 'wardId', 'bedId', 'insurerId', 'insuranceId', 'templateId', 'handoverId']) {
+for (const name of ['documentId', 'accountId', 'staffId', 'departmentId', 'doctorId', 'timeOffId', 'patientId', 'appointmentId', 'taxRuleId', 'serviceId', 'billId', 'billLineId', 'allergyId', 'orderId', 'imagingOrderId', 'wardId', 'bedId', 'insurerId', 'insuranceId', 'templateId', 'handoverId']) {
   router.param(name, idParam);
 }
 
@@ -129,6 +142,7 @@ router.get('/reminders/calls', requirePermission('appointment:book'), getCalls);
 router.post('/reminders', requirePermission('appointment:book'), addCall);
 
 router.get('/audit', requirePermission('audit:view'), getAudit);
+router.use('/lists', listRoutes);
 
 router.get('/overview', requirePermission('dashboard:view'), getOverview);
 
@@ -175,6 +189,7 @@ router.get('/patients', getPatients);
 router.post('/patients', addPatient);
 router.get('/patients/:patientId', getOnePatient);
 router.put('/patients/:patientId', editPatient);
+router.get('/patients/:patientId/follow-ups', getFollowUps);
 router.get('/patients/:patientId/insurance', getInsurance);
 router.post('/patients/:patientId/insurance', addPatientInsurance);
 router.put('/patients/:patientId/insurance/:insuranceId', editPatientInsurance);
@@ -239,10 +254,12 @@ router.post('/services', addService);
 router.patch('/services/:serviceId', editService);
 
 // Bills and refunds
-router.get('/billing-options', requirePermission('bill:create', 'pharmacy:dispense', 'admission:charge'), getBillingOptions);
+router.get('/billing-options', requirePermission('bill:create', 'pharmacy:dispense', 'admission:charge', 'payroll:manage'), getBillingOptions);
 router.get('/bills', requirePermission('bill:view'), getBills);
 router.post('/bills', requirePermission('bill:create'), addBill);
 router.get('/bills/:billId', requirePermission('bill:view'), getOneBill);
+// Who carried a service out: whoever takes payments, or works out the pay
+router.put('/bills/:billId/lines/:billLineId/doctor', requirePermission('bill:view'), requirePermission('bill:create', 'payroll:manage'), putLineDoctor);
 router.post('/bills/:billId/refund', requirePermission('bill:refund'), refund);
 
 // Money patients pay in advance
@@ -267,14 +284,27 @@ router.post('/ward-board/handovers', onWard, handOverWard);
 router.post('/ward-board/handovers/:handoverId/take', onWard, takeOverWard);
 router.get('/wards/:wardId/handovers', onWard, getHandovers);
 
+// Pregnancies being followed; each one is in the patient's record
+router.get('/maternity', onWard, getPregnancies);
+
 // Hospital stays, pharmacy, laboratory and radiology
 router.use('/records', recordRoutes);
+router.use('/certificates', certificateRoutes);
 router.use('/admissions', admissionRoutes);
 router.use('/pharmacy', pharmacyRoutes);
 router.use('/theatre', theatreRoutes);
 router.use('/hr', hrRoutes);
 router.use('/licences', licenceRoutes);
 router.use('/equipment', equipmentRoutes);
+router.use('/emergency', emergencyRoutes);
+router.use('/ambulances', ambulanceRoutes);
+router.use('/blood', bloodRoutes);
+router.use('/incidents', incidentRoutes);
+router.use('/complaints', complaintRoutes);
+router.use('/store', storeRoutes);
+router.use('/cleaning', cleaningRoutes);
+router.use('/meals', mealRoutes);
+router.use('/packages', packageRoutes);
 router.use('/accounts', accountsRoutes);
 router.use('/website', websiteRoutes);
 router.use('/purchasing', purchasingRoutes);
@@ -289,6 +319,10 @@ router.get('/reports/beds', getBedReport);
 router.get('/reports/medicines', getMedicineReport);
 router.get('/reports/theatre', getTheatreReport);
 router.get('/reports/waiting', getWaitingReport);
+router.get('/reports/emergency', getEmergencyReport);
+
+// The whole hospital in one month, by age and sex
+router.use('/figures', figuresRoutes);
 
 // Limits the admin sets, and which of them are passed now
 router.get('/warnings', requirePermission('dashboard:view'), getWarnings);

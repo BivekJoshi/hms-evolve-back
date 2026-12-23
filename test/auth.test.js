@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { after, before, mock, test } from 'node:test';
 import { errorHandler } from '../src/middleware/errorMiddleware.js';
 import prisma from '../src/lib/prisma.js';
-import { browser, newAdmin, newSuperAdmin, PASSWORD, startApp, stopApp } from './helpers.js';
+import { browser, newAdmin, newHospital, newStaff, newSuperAdmin, PASSWORD, startApp, stopApp } from './helpers.js';
 
 const mails = [];
 
@@ -129,6 +129,24 @@ test('an expired reset link is refused, and the token is stored only as a hash',
   assert.notEqual(row.tokenHash, token);
   await prisma.passwordResetToken.update({ where: { id: row.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
   assert.equal((await browser().post('/auth/reset-password', { token, password: PASSWORD })).code, 'RESET_LINK_INVALID');
+});
+
+test('a password the admin sets ends a reset link that was sent before', async () => {
+  const { admin } = await newHospital();
+  const { id, email } = await newStaff(admin, 'NURSE');
+  await browser().post('/auth/forgot-password', { email });
+  const token = await resetTokenFor(email);
+  assert.equal((await admin.patch(`/hospital/staff/${id}`, { password: 'set-by-admin-1' })).status, 200);
+  assert.equal((await browser().post('/auth/reset-password', { token, password: 'from-old-link-1' })).code, 'RESET_LINK_INVALID');
+  assert.equal((await browser().post('/auth/login', { email, password: 'set-by-admin-1' })).status, 200);
+});
+
+test('two admins switching each other off leave one', async () => {
+  const { admin, hospitalId, adminId } = await newHospital();
+  const other = await newStaff(admin, 'ADMIN');
+  const answers = await Promise.all([admin.patch(`/hospital/staff/${other.id}`, { isActive: false }), other.me.patch(`/hospital/staff/${adminId}`, { isActive: false })]);
+  assert.equal(answers.filter((answer) => answer.status === 200).length, 1);
+  assert.equal(await prisma.user.count({ where: { hospitalId, role: 'ADMIN', isActive: true } }), 1);
 });
 
 test('forgot password answers the same for an address with no account', async () => {

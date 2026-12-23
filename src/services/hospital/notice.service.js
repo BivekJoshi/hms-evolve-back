@@ -12,9 +12,9 @@ const DAY = 24 * 60 * 60 * 1000;
 /**
  * Tell people (`to`, their ids) or everyone with a role (`roles`) about something
  * `user` did; never `user` themselves. Call it after the change is saved: if telling
- * fails, the change still stands.
+ * fails, the change still stands. `createdAt` only where the moment itself would tell too much.
  */
-export async function notify(user, { to = [], roles = [], text, page, targetId = null, isUrgent = false }) {
+export async function notify(user, { to = [], roles = [], text, page, targetId = null, isUrgent = false, createdAt }) {
   try {
     if (!NOTICE_PAGES.includes(page)) throw new Error(`"${page}" is not a page a notice can lead to`);
     const people = await prisma.user.findMany({
@@ -22,7 +22,7 @@ export async function notify(user, { to = [], roles = [], text, page, targetId =
       select: { id: true },
     });
     if (!people.length) return;
-    const notice = { hospitalId: user.hospitalId, text: text.slice(0, 255), page, targetId, isUrgent };
+    const notice = { hospitalId: user.hospitalId, text: text.slice(0, 255), page, targetId, isUrgent, createdAt };
     await prisma.notice.createMany({ data: people.map(({ id }) => ({ ...notice, userId: id })) });
   } catch (error) {
     console.error('A notice could not be sent:', error);
@@ -38,6 +38,35 @@ export function placeOf({ id, appointmentId, admissionId, patientId, orderedBy }
   if (appointmentId) return { page: 'VISIT', targetId: appointmentId };
   if (permissionsOf(orderedBy.role).includes('consultation:write')) return { page: `PATIENT_${kind}`, targetId: patientId };
   return { page: `${kind}_ORDER`, targetId: id };
+}
+
+/** What tellAnswer() has to know about an order. */
+export const answerSelect = {
+  id: true,
+  patientId: true,
+  orderedById: true,
+  orderedBy: { select: { role: true } },
+  appointmentId: true,
+  appointment: { select: { doctorId: true, status: true } },
+  admissionId: true,
+  admission: { select: { doctorId: true, status: true } },
+};
+
+/**
+ * Tell whoever ordered something the news of it, mostly that the answer is there, on a
+ * page they may open, and also the doctor it now falls to: the one the visit was moved to,
+ * or once the patient has gone home the one responsible for the stay, as nobody goes
+ * round there any more.
+ */
+export async function tellAnswer(user, order, kind, news) {
+  const { admission, appointment, orderedById, patientId } = order;
+  const place = placeOf(order, kind);
+  // A visit that was cancelled or missed can't be opened by anyone (findVisit).
+  const isVisit = appointment && !['CANCELLED', 'NO_SHOW'].includes(appointment.status);
+  const doctorId = admission ? admission.status === 'DISCHARGED' && admission.doctorId : isVisit && appointment.doctorId;
+  const isTheirs = admission || !appointment || doctorId === orderedById;
+  await notify(user, { ...news, to: [orderedById], ...(isTheirs ? place : { page: `PATIENT_${kind}`, targetId: patientId }) });
+  if (doctorId && doctorId !== orderedById) await notify(user, { ...news, to: [doctorId], ...place });
 }
 
 const unreadOf = (user) => prisma.notice.count({ where: { userId: user.id, readAt: null } });

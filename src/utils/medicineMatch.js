@@ -1,4 +1,4 @@
-import { GROUPS } from '../config/medicineSafety.js';
+import { GROUPS, OTHER_NAMES } from '../config/medicineSafety.js';
 
 /**
  * Whether two names mean the same medicine or group. Doctors, nurses and the
@@ -9,6 +9,7 @@ import { GROUPS } from '../config/medicineSafety.js';
 const NOT_A_NAME = /^(\d.*|mg|g|gm|mcg|µg|ml|l|iu|units?|meq|mmol|tabs?|tablets?|caps?|capsules?|syrup|syp|susp|suspension|inj|injection|infusion|drops?|cream|ointment|gel|inhaler|patch|solution|allergy|allergic|to|and|or|the|all|any|drugs?|medicines?|group)$/;
 const LONG = 6; // letters that are enough to be found inside a longer word: "penicillin" in "benzylpenicillin"
 const SHORT = 3;
+const OTHER_NAME = new RegExp(Object.keys(OTHER_NAMES).join('|'), 'g');
 
 /** "Amoxicillin 500 mg capsule" → "amoxicillin". Sulfates get a name of their own: they are not sulfa medicines. */
 export const plainName = (text) =>
@@ -16,6 +17,8 @@ export const plainName = (text) =>
     .toLowerCase()
     .replaceAll('sulph', 'sulf')
     .replaceAll('sulfate', 'so4')
+    .replaceAll('ceph', 'cef')
+    .replace(OTHER_NAME, (name) => OTHER_NAMES[name])
     .replace(/[^\p{L}\p{M}\d.]+/gu, ' ')
     .split(' ')
     .filter((word) => word && !NOT_A_NAME.test(word))
@@ -36,9 +39,12 @@ const sameName = (a, b) => Boolean(a && b) && (isIn(a, b) || isIn(b, a));
 /** Whether two names, as written, mean the same medicine. */
 export const isSameMedicine = (a, b) => sameName(plainName(a), plainName(b));
 
+/** Worked out once: a page over the whole medicine list asks for them a hundred thousand times. */
+const PLAIN = new Map(GROUPS.map((group) => [group, { name: plainName(group.name), members: group.members.map(plainName) }]));
+
 /** The group someone calls by its name: "NSAIDs", "Penicillin". Whole words only: nystatin is not a statin. */
-const groupNamed = (name) => GROUPS.find((group) => ` ${name} `.includes(` ${plainName(group.name)} `));
-const groupsWith = (name) => GROUPS.filter((group) => group.members.some((member) => isIn(plainName(member), name)));
+const groupNamed = (name) => GROUPS.find((group) => ` ${name} `.includes(` ${PLAIN.get(group).name} `));
+const groupsWith = (name) => GROUPS.filter((group) => PLAIN.get(group).members.some((member) => isIn(member, name)));
 
 /**
  * What a medicine is, for comparing: `{ name, plain, parts, groups }`. `contains` is
@@ -57,13 +63,51 @@ export function isCalled(medicine, term) {
   const plain = plainName(term);
   const group = groupNamed(plain);
   if (group && medicine.groups.includes(group)) return true;
-  if (group && plain === plainName(group.name)) return false;
+  if (group && plain === PLAIN.get(group).name) return false;
   return [medicine, ...medicine.parts].some((part) => sameName(plain, part.plain));
 }
 
-/** As `isCalled`, and also when they share a group of which one reaction means all: allergic to ampicillin, so not amoxicillin either. */
+/** Nearly how it sounds: "penicilline" and "penicilin" come out the same. */
+const sound = (word) => word.replaceAll('ph', 'f').replaceAll('y', 'i').replace(/(.)\1+/g, '$1').replace(/e$/, '');
+
+/** Whether two long words are the same but for one letter: another one, one missing, or two that changed places. */
+function isNearly(a, b) {
+  const [short, long] = a.length > b.length ? [b, a] : [a, b];
+  if (short.length < LONG || long.length > short.length + 1) return false;
+  let same = 0;
+  while (same < short.length && short[same] === long[same]) same += 1;
+  const rest = long.slice(same + 1);
+  if (short.slice(same) === rest || short.slice(same + 1) === rest) return true;
+  return short.length === long.length && short[same] === long[same + 1] && short[same + 1] === long[same] && short.slice(same + 2) === long.slice(same + 2);
+}
+
+/** The long words of plain names, each with its sound. */
+const wordsOf = (names) => new Map(names.flatMap((name) => name.split(' ')).filter((word) => word.length >= LONG).map((word) => [word, sound(word)]));
+const KNOWN = wordsOf(GROUPS.flatMap(({ name, members }) => [name, ...members]).map(plainName));
+
+/** A plain name with its slips put right by the words that are `known`. */
+const respell = (plain, known) =>
+  plain
+    .split(' ')
+    .map((word) => {
+      if (known.has(word)) return word;
+      const heard = sound(word);
+      return [...known.keys()].find((right) => isNearly(heard, known.get(right))) ?? word;
+    })
+    .join(' ');
+
+/**
+ * As `isCalled`, and also when they share a group of which one reaction means all: allergic to
+ * ampicillin, so not amoxicillin either. Only here a slip counts as the right word, on either side:
+ * an allergy to "Penicilin" would say nothing otherwise, and nobody would notice.
+ */
 export function isAllergicTo(medicine, substance) {
-  return isCalled(medicine, substance) || groupsWith(plainName(substance)).some((group) => group.sharesAllergy && medicine.groups.includes(group));
+  const names = [medicine, ...medicine.parts].map((part) => part.plain);
+  const groups = [...medicine.groups, ...names.flatMap((name) => groupsWith(respell(name, KNOWN)))];
+  const known = new Map([...KNOWN, ...wordsOf(names)]);
+  return [substance, respell(plainName(substance), known)].some(
+    (name) => isCalled({ ...medicine, groups }, name) || groupsWith(plainName(name)).some((group) => group.sharesAllergy && groups.includes(group)),
+  );
 }
 
 /** What makes two medicines one too many, in words, or null. */

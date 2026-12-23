@@ -30,6 +30,7 @@ const readWaits = (hospitalId, { gte, lt }) => prisma.$queryRaw`
            CASE WHEN a.is_walk_in THEN a.checked_in_at ELSE GREATEST(a.checked_in_at, a.starts_at) END AS waits_from
     FROM appointments a LEFT JOIN consultations c ON c.appointment_id = a.id
     WHERE a.hospital_id = ${hospitalId} AND a.checked_in_at >= ${gte} AND a.checked_in_at < ${lt} AND a.status IN ('CHECKED_IN', 'COMPLETED')
+      AND NOT EXISTS (SELECT 1 FROM emergency_visits e WHERE e.appointment_id = a.id) -- emergencyReport.service.js
   ),
   timed AS (
     SELECT doctor_id, EXTRACT(HOUR FROM ${local('checked_in_at')})::int AS hour,

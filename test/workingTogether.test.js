@@ -58,6 +58,112 @@ test('the doctor hears that results are ready, and again when they are corrected
   assert.equal((await nurse.me.get('/hospital/notifications')).total, 0, 'nobody else is told');
 });
 
+/** A free test and a free scan, and what the lab and radiology do with an order for them. */
+async function newAnswers() {
+  const { me: radiology } = await newStaff(admin, 'RADIOGRAPHER');
+  const { test: culture } = await admin.post('/hospital/lab/tests', { name: `Culture ${key()}`, sample: 'BLOOD', price: 0, parts: [{ name: 'Growth', isText: true, criticalText: 'Growth' }] });
+  const { study } = await admin.post('/hospital/imaging/studies', { name: `Chest ${key()}`, kind: 'XRAY', price: 0 });
+  const answer = async (patientId, growth) => {
+    const { id, tests } = await prisma.labOrder.findFirst({ where: { patientId }, orderBy: { id: 'desc' }, include: { tests: true } });
+    await lab.me.post(`/hospital/lab/orders/${id}/samples`);
+    assert.equal((await lab.me.put(`/hospital/lab/orders/${id}/results`, { tests: [{ id: tests[0].id, values: { 1: growth } }] })).status, 200);
+  };
+  const report = async (patientId) => {
+    const { id, studies } = await prisma.imagingOrder.findFirst({ where: { patientId }, orderBy: { id: 'desc' }, include: { studies: true } });
+    const path = `/hospital/imaging/orders/${id}/studies/${studies[0].id}`;
+    await radiology.post(`${path}/pictures`);
+    assert.equal((await radiology.put(`${path}/report`, { findings: 'A shadow', impression: 'Look again' })).status, 200);
+  };
+  return { orderOf: { lab: { testIds: [culture.id] }, scan: { studyIds: [study.id] } }, answer, report };
+}
+
+const news = async (person) => (await person.me.get('/hospital/notifications')).rows.map(({ page, targetId, isUrgent }) => [page, targetId, ...(isUrgent ? ['urgent'] : [])]);
+
+test('an answer that comes after the patient went home reaches who asked and the doctor of the stay, and both can open it', async () => {
+  const { orderOf, answer, report } = await newAnswers();
+  const [ofStay, onCall, other] = [await newDoctor(admin, { name: 'Dr Stay' }), await newDoctor(admin, { name: 'Dr Night' }), await newDoctor(admin, { name: 'Dr Nobody' })];
+  const { wards } = await admin.post('/hospital/wards', { name: 'Ward H', dailyPrice: 0, bedCount: 1 });
+  const patient = await newPatient(desk.me);
+  const { admission } = await desk.me.post('/hospital/admissions', { patientId: patient.id, doctorId: ofStay.id, bedId: wards.find((ward) => ward.name === 'Ward H').beds[0].id });
+  const stay = `/hospital/admissions/${admission.id}`;
+  await onCall.me.post(`${stay}/imaging-orders`, orderOf.scan);
+  await onCall.me.post(`${stay}/lab-orders`, orderOf.lab);
+  await answer(patient.id, 'None');
+  assert.deepEqual([await news(onCall), await news(ofStay)], [[['STAY', admission.id]], []], 'on the ward whoever asked is told, and the others go round');
+
+  await onCall.me.post(`${stay}/lab-orders`, orderOf.lab);
+  await ofStay.me.post(`${stay}/summary`, { diagnosis: 'Fever', editor: key() });
+  assert.equal((await desk.me.post(`${stay}/discharge`, { payment: { method: 'CASH', requestKey: key(), expectedTotal: 0 } })).status, 201);
+  await report(patient.id);
+  await answer(patient.id, 'Growth');
+  const late = [['STAY', admission.id, 'urgent'], ['STAY', admission.id]];
+  assert.deepEqual([await news(ofStay), (await news(onCall)).slice(0, 2), await news(other)], [late, late, []]);
+  for (const person of [ofStay, onCall]) {
+    assert.equal((await person.me.get(stay)).admission.care.labOrders.length, 2);
+    assert.equal((await person.me.get(`/hospital/records/${patient.id}/lab-orders`)).section.rows.length, 2);
+  }
+  assert.equal((await other.me.get(stay)).status, 404, 'they had nothing to do with it');
+});
+
+test('an answer to a visit that went to another doctor, or was cancelled, still reaches who asked', async () => {
+  const { orderOf, answer, report } = await newAnswers();
+  const [first, second] = [await newDoctor(admin, { name: 'Dr First' }), await newDoctor(admin, { name: 'Dr Second' })];
+  const arrive = async () => {
+    const { id } = await newPatient(desk.me);
+    const { appointment } = await desk.me.post('/hospital/appointments/walk-in', { ...HERE, patientId: id, doctorId: first.id });
+    return { patientId: id, visitId: appointment.id, visit: `/hospital/appointments/${appointment.id}` };
+  };
+  const moved = await arrive();
+  await first.me.post(`${moved.visit}/lab-orders`, orderOf.lab);
+  assert.equal((await desk.me.post(`${moved.visit}/change-doctor`, { ...HERE, doctorId: second.id })).status, 200);
+  await answer(moved.patientId, 'None');
+  assert.deepEqual([await news(first), await news(second)], [[['PATIENT_LAB', moved.patientId]], [['VISIT', moved.visitId]]]);
+  assert.equal((await first.me.get(`/hospital/records/${moved.patientId}/lab-orders`)).section.rows.length, 1);
+  assert.equal((await second.me.get(`${moved.visit}/visit`)).visit.labOrders.length, 1);
+
+  const gone = await arrive();
+  await first.me.post(`${gone.visit}/imaging-orders`, orderOf.scan);
+  await first.me.post(`${gone.visit}/lab-orders`, orderOf.lab);
+  assert.equal((await desk.me.post(`${gone.visit}/cancel`, {})).status, 200);
+  await report(gone.patientId);
+  await answer(gone.patientId, 'Growth');
+  assert.deepEqual((await news(first)).slice(0, 2), [['PATIENT_LAB', gone.patientId, 'urgent'], ['PATIENT_IMAGING', gone.patientId]]);
+  assert.equal((await first.me.get(`/hospital/records/${gone.patientId}/imaging-orders`)).section.rows.length, 1);
+  const [critical] = (await first.me.get('/hospital/lab/critical')).rows.filter((row) => row.patient.id === gone.patientId);
+  assert.deepEqual([critical.page, critical.targetId, critical.canOpen], ['PATIENT_LAB', gone.patientId, true]);
+});
+
+test("a sample that can't be used: whoever asked for it and the patient's nurse hear why, and that another is needed", async () => {
+  const { orderOf } = await newAnswers();
+  const asked = await newDoctor(admin, { name: 'Dr Sample' });
+  const { me: bench } = await newStaff(admin, 'LAB_TECHNICIAN');
+  const { wards } = await admin.post('/hospital/wards', { name: 'Ward S', dailyPrice: 0, bedCount: 1 });
+  const patient = await newPatient(desk.me, { name: 'Sanu Rai' });
+  const { admission } = await desk.me.post('/hospital/admissions', { patientId: patient.id, doctorId: asked.id, bedId: wards.find((ward) => ward.name === 'Ward S').beds[0].id });
+  const stay = `/hospital/admissions/${admission.id}`;
+  await nurse.me.put(`${stay}/nurse`, { nurseId: nurse.id });
+  const spoil = async (reason) => {
+    const { id } = await prisma.labOrder.findFirst({ where: { patientId: patient.id }, orderBy: { id: 'desc' } });
+    const { order } = await bench.post(`/hospital/lab/orders/${id}/samples`);
+    assert.equal((await bench.post(`/hospital/lab/samples/${order.samples.at(-1).id}/reject`, { reason })).status, 200);
+    return id;
+  };
+
+  await asked.me.post(`${stay}/lab-orders`, orderOf.lab);
+  await spoil('Clotted');
+  for (const person of [asked, nurse]) {
+    const { text, page, targetId } = await newest(person);
+    assert.deepEqual([text, page, targetId], ["A new sample is needed from Sanu Rai. The last one can't be used: Clotted", 'STAY', admission.id]);
+  }
+  assert.equal((await asked.me.get(stay)).admission.care.labOrders[0].samples[0].rejectReason, 'Clotted');
+
+  // Someone the front desk sent to the lab is phoned by the front desk.
+  await desk.me.post('/hospital/lab/orders', { patientId: patient.id, ...orderOf.lab, anyway: ['ALREADY_ORDERED'] });
+  const id = await spoil('Too little');
+  const { text, page, targetId } = await newest(desk);
+  assert.deepEqual([text, page, targetId], ["A new sample is needed from Sanu Rai. The last one can't be used: Too little", 'LAB_ORDER', id]);
+});
+
 test('a referral is heard of by the doctor asked, then the desk, then whoever asked', async () => {
   const other = await newDoctor(admin, { name: 'Dr Other' });
   const { patient } = await walkIn();

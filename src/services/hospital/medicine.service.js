@@ -3,7 +3,7 @@ import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { fromDateColumn, localDay, toDateColumn } from '../../utils/localTime.js';
 import { paginate } from '../../utils/pagination.js';
-import { isId, readChoice, readFlag, readPrice, readText, readWholeNumber } from '../../utils/readBody.js';
+import { isId, readChoice, readFields, readFlag, readPrice, readText, readWholeNumber } from '../../utils/readBody.js';
 
 /** The hospital's medicine list. How many there are is stock.service.js. */
 
@@ -114,7 +114,7 @@ export async function getMedicine(hospitalId, id) {
   };
 }
 
-const FIELDS = {
+export const MEDICINE_FIELDS = {
   name: (body) => readText(body, 'name', 'Medicine name', { maxLength: 200, required: true }),
   strength: (body) => readText(body, 'strength', 'Strength', { maxLength: 60 }) ?? '',
   form: (body) => readChoice(body.form, Object.values(MedicineForm), 'Choose the form, such as tablet or syrup'),
@@ -142,9 +142,11 @@ async function assertNew(hospitalId, { name, strength, form }, exceptId) {
   if (same) throw ApiError.conflict(`${fullName({ name, strength })} is already on the list in this form`);
 }
 
+/** What a new medicine is when nobody says otherwise. */
+export const NEW_MEDICINE = { pricePrinted: false, saleRule: 'PRESCRIPTION', lowStockAt: 0, isHighAlert: false, isTimeCritical: false, isActive: true };
+
 export async function createMedicine(hospitalId, body) {
-  const values = { pricePrinted: false, saleRule: 'PRESCRIPTION', lowStockAt: 0, isHighAlert: false, isTimeCritical: false, isActive: true, ...body };
-  const data = Object.fromEntries(Object.entries(FIELDS).map(([field, read]) => [field, read(values)]));
+  const data = readFields(MEDICINE_FIELDS, { ...NEW_MEDICINE, ...body });
   await assertNew(hospitalId, data);
   return toMedicine(await prisma.medicine.create({ data: { ...data, hospitalId }, select: medicineSelect }));
 }
@@ -153,7 +155,7 @@ export async function createMedicine(hospitalId, body) {
 export async function updateMedicine(hospitalId, id, body) {
   const medicine = await findMedicine(hospitalId, id);
   const data = Object.fromEntries(
-    Object.entries(FIELDS).filter(([field]) => body[field] !== undefined).map(([field, read]) => [field, read(body)]),
+    Object.entries(MEDICINE_FIELDS).filter(([field]) => body[field] !== undefined).map(([field, read]) => [field, read(body)]),
   );
   await assertNew(hospitalId, { ...medicine, ...data }, id);
   await prisma.medicine.update({ where: { id }, data });

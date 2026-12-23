@@ -32,6 +32,29 @@ export const GROUPS = [
   { name: 'Paracetamol', isDouble: true, members: ['paracetamol', 'acetaminophen'] },
 ];
 
+/**
+ * One medicine, two names: an older one, the American one or a brand everybody says,
+ * and the one it is compared by. Found inside longer words too: "noradrenaline".
+ */
+export const OTHER_NAMES = {
+  acetaminophen: 'paracetamol',
+  acyclovir: 'aciclovir',
+  adrenaline: 'epinephrine',
+  albuterol: 'salbutamol',
+  amoxycillin: 'amoxicillin',
+  chlorpheniramine: 'chlorphenamine',
+  cyclosporin: 'ciclosporin',
+  frusemide: 'furosemide',
+  glyburide: 'glibenclamide',
+  lignocaine: 'lidocaine',
+  xylocaine: 'lidocaine',
+  meperidine: 'pethidine',
+  phenobarbitone: 'phenobarbital',
+  rifampin: 'rifampicin',
+  succinylcholine: 'suxamethonium',
+  thiopentone: 'thiopental',
+};
+
 /** Medicines that usually get a second check on the ward. Offered to the pharmacist, never set by the app. */
 export const USUAL_HIGH_ALERT = [
   'insulin', 'heparin', 'enoxaparin', 'dalteparin', 'warfarin', 'potassium chloride', 'magnesium sulphate', 'calcium gluconate',

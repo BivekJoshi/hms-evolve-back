@@ -4,11 +4,12 @@ import { appointmentSelect } from '../../lib/selects.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { calculateBill } from '../../utils/billMath.js';
 import { newBookingCode } from '../../utils/bookingCode.js';
-import { betweenDays, fromDateColumn, isDay, localDay, onDay } from '../../utils/localTime.js';
+import { betweenDays, fromDateColumn, isDay, localDay, onDay, sayDay } from '../../utils/localTime.js';
 import { paginate } from '../../utils/pagination.js';
 import { moveDay } from '../../utils/payMath.js';
 import { isId, readId, readMoment, readText, saidAnyway } from '../../utils/readBody.js';
 import { findDoctor } from './doctor.service.js';
+import { feeAfter, findFollowed, priceVisit } from './followUp.service.js';
 import { notify } from './notice.service.js';
 import { getPatient, searchPatients } from './patient.service.js';
 import { assertAlive, assertNotBooked, settleBooking, settleMove } from './patientBooking.service.js';
@@ -33,19 +34,42 @@ function testProgress(orders) {
 /** Whether the patient can still be checked in: booked, or late on the day somebody marked them as not having come. */
 export const canStillCome = ({ status, startsAt }) => status === 'BOOKED' || (status === 'NO_SHOW' && localDay(startsAt) === localDay());
 
-/** Everything the ticket shows, so no screen needs a second request for it. */
-export function toAppointment({ patient, doctor, paidBill, hospital, consultation, labOrders, imagingOrders, ...appointment }) {
-  const consultationFee = Number(doctor.doctorProfile?.consultationFee ?? 0);
+/** Neither paid nor checked in yet: whether it is a follow-up is worked out afresh each time. */
+const isOpen = (appointment) => canStillCome(appointment) && !appointment.paidBill && !appointment.emergencyVisit;
+
+/** What this visit costs, or did, and which one it follows: `earlier` while it is open, and then what was written down. */
+function feeOf(row, earlier) {
+  const { doctor, paidBill, emergencyVisit, follows } = row;
+  const profile = doctor.doctorProfile ?? { consultationFee: 0 };
+  const fullFee = Number(profile.consultationFee);
+  if (emergencyVisit) return { consultationFee: Number(emergencyVisit.fee ?? fullFee), followUp: null };
+  if (isOpen(row)) return feeAfter(profile, earlier);
+  const followUp = follows && { ...follows, fullFee: null };
+  if (paidBill) return { consultationFee: Number(paidBill.lines[0]?.unitPrice ?? fullFee), followUp };
+  return { consultationFee: followUp ? 0 : fullFee, followUp };
+}
+
+/**
+ * Everything the ticket shows, so no screen needs a second request for it. `earlier` is the
+ * visit that an open one would follow; see show().
+ */
+export function toAppointment(row, earlier = null) {
+  const { patient, doctor, paidBill, hospital, consultation, labOrders, imagingOrders, emergencyVisit, follows: _follows, ...appointment } = row;
+  const { consultationFee, followUp } = feeOf(row, earlier);
   // Patients pay before they are seen: until then there is no check-in.
-  const paymentDue = canStillCome(appointment) && !paidBill && consultationFee > 0;
+  // Only in an emergency do they pay afterwards.
+  const canPay = canStillCome(appointment) || (Boolean(emergencyVisit) && ['CHECKED_IN', 'COMPLETED'].includes(appointment.status));
+  const paymentDue = canPay && !paidBill && consultationFee > 0;
   return {
     ...appointment,
     consultationFee,
-    paidBill: paidBill && { ...paidBill, total: Number(paidBill.total) },
+    followUp,
+    paidBill: paidBill && { id: paidBill.id, billNo: paidBill.billNo, total: Number(paidBill.total) },
     paymentDue,
     amountDue: paymentDue
       ? calculateBill([{ kind: 'CONSULTATION', quantity: 1, unitPrice: consultationFee }], hospital.taxRules).total
       : 0,
+    emergencyId: emergencyVisit?.id ?? null,
     visitStarted: Boolean(consultation),
     lab: testProgress(labOrders),
     imaging: testProgress(imagingOrders),
@@ -53,6 +77,15 @@ export function toAppointment({ patient, doctor, paidBill, hospital, consultatio
     patient: { ...patient, dateOfBirth: fromDateColumn(patient.dateOfBirth) },
     doctor: { id: doctor.id, name: doctor.name, specialty: doctor.doctorProfile?.specialty ?? null, room: doctor.doctorProfile?.room ?? null },
   };
+}
+
+/** Appointments as the pages show them: also what an open one costs now, and whether the doctor is away then. */
+async function show(user, rows) {
+  const earlier = await findFollowed(
+    user.hospitalId,
+    rows.map((row) => (isOpen(row) && row.doctor.doctorProfile ? { patientId: row.patient.id, doctorId: row.doctor.id, doctor: row.doctor.doctorProfile, startsAt: row.startsAt } : null)),
+  );
+  return markAway(rows.map((row, index) => toAppointment(row, earlier[index])));
 }
 
 /** The appointments this user may see or act on. */
@@ -74,7 +107,7 @@ export const wrongStatus = (appointment) =>
 export async function findAppointment(user, by, message = 'Appointment not found') {
   const appointment = await prisma.appointment.findFirst({ where: { ...visibleTo(user), ...by }, select: appointmentSelect });
   if (!appointment) throw ApiError.notFound(message);
-  const [shown] = await markAway([toAppointment(appointment)]);
+  const [shown] = await show(user, [appointment]);
   return shown;
 }
 
@@ -112,7 +145,7 @@ export async function listAppointments(user, query) {
   ]);
   return {
     ...page,
-    rows: await markAway(page.rows.map(toAppointment)),
+    rows: await show(user, page.rows),
     counts: Object.fromEntries(groups.map((group) => [group.status, group._count._all])),
     leftOpen,
   };
@@ -177,29 +210,46 @@ export async function bookAppointment(user, body) {
     await settleBooking(tx, { id: created.id, ...columns });
     return created;
   });
-  return toAppointment(appointment);
+  const [shown] = await show(user, [appointment]);
+  return shown;
 }
 
 /**
  * Change an appointment only if it still has one of the `from` statuses, in one
  * statement, so two people acting at once can't both succeed.
  */
-async function change(user, id, { from, data, write = (update) => update(prisma) }) {
-  const where = { id, ...visibleTo(user), status: { in: from } };
+async function change(user, id, { from, data, still = {}, write = (update) => update(prisma) }) {
+  const where = { id, ...visibleTo(user), status: { in: from }, ...still };
   const { count } = await write((db) => db.appointment.updateMany({ where, data }));
   const appointment = await findAppointment(user, { id });
-  if (!count) throw wrongStatus(appointment);
+  if (!count) throw from.includes(appointment.status) ? justChanged() : wrongStatus(appointment);
   return appointment;
 }
 
-/** A paid visit can move to another doctor only if it costs the same. */
-export async function assertSameFee(billId, doctor) {
-  const paid = await prisma.billLine.findFirst({ where: { billId, kind: 'CONSULTATION' }, select: { unitPrice: true } });
-  if (Number(paid?.unitPrice) !== doctor.consultationFee) {
+/** Somebody else moved, paid or refunded it since it was read. */
+export const justChanged = () => ApiError.conflict('This booking has just changed. Try again.', { code: 'CHANGED' });
+
+/**
+ * A visit that is paid, or checked in with nothing to pay, goes to another doctor only if
+ * it costs the same there: a follow-up with one doctor is a first visit to the next.
+ * Returns the visit it follows there, for `followsId`. Somebody who paid the full fee and
+ * would pay less there is asked about first.
+ */
+export async function assertSameFee(user, { patient, paidBill, consultationFee }, doctor, { startsAt, body }) {
+  const there = await priceVisit(user.hospitalId, { patientId: patient.id, doctor, startsAt });
+  const paid = paidBill ? consultationFee : 0;
+  if (paid === there.consultationFee) return there.followUp?.id ?? null;
+  if (!paidBill) {
+    throw ApiError.conflict(`${doctor.name} has a fee, and nothing was paid for this visit. Cancel it and give the patient a new token.`, { code: 'FEE_DIFFERS' });
+  }
+  if (paid !== there.followUp?.fullFee) {
     throw ApiError.conflict(`${doctor.name} has a different fee from the one paid. An accountant or admin has to give the payment back first, then the appointment can be moved.`, {
       code: 'FEE_DIFFERS',
     });
   }
+  if (saidAnyway(body, 'FULL_FEE_PAID')) return null;
+  const less = there.consultationFee > 0 ? `costs NPR ${there.consultationFee}` : 'is free';
+  throw ApiError.conflict(`${patient.name} saw ${doctor.name} on ${sayDay(there.followUp.startsAt)}, so this visit ${less} there as a follow-up. They have paid NPR ${paid}, the full fee there.`, { code: 'FULL_FEE_PAID' });
 }
 
 const MOVABLE = ['BOOKED', 'NO_SHOW'];
@@ -213,13 +263,13 @@ export async function rescheduleAppointment(user, id, body) {
   if (!MOVABLE.includes(current.status)) throw wrongStatus(current);
 
   const doctor = await findDoctor(user.hospitalId, body.doctorId ? readId(body.doctorId, 'Choose a doctor') : current.doctor.id);
-  if (current.paidBill && doctor.id !== current.doctor.id) await assertSameFee(current.paidBill.id, doctor);
   const slot = await readFreeSlot(doctor, body, { exceptId: id });
   const data = {
     ...slot,
     status: 'BOOKED',
     doctorId: doctor.id,
     ...(doctor.id === current.doctor.id ? {} : { departmentId: doctor.department?.id ?? null }),
+    ...(current.paidBill && doctor.id !== current.doctor.id && { followsId: await assertSameFee(user, current, doctor, { startsAt: slot.startsAt, body }) }),
   };
   const write = (update) =>
     writeToTimetable(doctor.id, async (tx) => {
@@ -228,7 +278,8 @@ export async function rescheduleAppointment(user, id, body) {
       else if (moved.count) await settleMove(tx, { id, patientId: current.patient.id, doctorId: doctor.id });
       return moved;
     });
-  return change(user, id, { from: MOVABLE, data, write });
+  // What it costs depends on the doctor and the day: not while somebody pays for it as it was.
+  return change(user, id, { from: MOVABLE, data, still: { paidBillId: current.paidBill?.id ?? null }, write });
 }
 
 /** Refuse once the doctor has begun writing. Locking the appointment makes a doctor saving at this moment, and this, take turns. */
@@ -246,13 +297,20 @@ async function endWithoutVisit(user, id, { from, data }) {
       await assertNotStarted(tx, id);
       return update(tx);
     });
-  await findAppointment(user, { id });
+  const { emergencyId } = await findAppointment(user, { id });
+  if (emergencyId && (data.status === 'CANCELLED' || user.role !== 'DOCTOR')) {
+    throw ApiError.conflict('This is an emergency visit. Say on its own page how it ended.', { code: 'EMERGENCY_VISIT', emergencyId });
+  }
   return change(user, id, { from, data, write });
 }
 
 /** Tell those who can give the fee back that a paid visit won't happen. */
 export const tellOfRefund = (user, patientName, { id, billNo }) =>
   notify(user, { roles: ['ACCOUNTANT', 'ADMIN'], text: `The visit of ${patientName} was cancelled. Bill ${billNo} was paid, so the fee may have to be given back.`, page: 'BILL', targetId: id });
+
+/** The same for tests and scans that were paid for and won't be done. `what` is "laboratory tests" or "examinations". */
+export const tellOfUndone = (user, patientName, { id, billNo }, what) =>
+  notify(user, { roles: ['ACCOUNTANT', 'ADMIN'], text: `The ${what} of ${patientName} were cancelled. Bill ${billNo} was paid, so the money may have to be given back.`, page: 'BILL', targetId: id });
 
 export async function cancelAppointment(user, id, body) {
   const cancelReason = readText(body, 'reason', 'Reason', { maxLength: 255 });

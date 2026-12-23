@@ -19,6 +19,7 @@ export function toDoctor({ doctorProfile, ...doctor }) {
     ...doctor,
     ...profile,
     consultationFee: Number(profile.consultationFee),
+    followUpFee: profile.followUpFee === null ? null : Number(profile.followUpFee),
     hours: hours.map((row) => ({ weekday: row.weekday, start: toTime(row.startMinute), end: toTime(row.endMinute) })),
   };
 }
@@ -107,6 +108,18 @@ async function readDepartment(hospitalId, raw) {
   return id;
 }
 
+const isBlank = (value) => value === null || String(value).trim() === '';
+
+/** Within how many days a visit is a follow-up, and its fee then (followUp.service.js): both, or neither. */
+function readFollowUp({ followUpDays: days, followUpFee: fee }, fullFee) {
+  if (isBlank(days) && isBlank(fee)) return { followUpDays: null, followUpFee: null };
+  if (isBlank(days) || isBlank(fee)) throw ApiError.badRequest('For follow-up visits, enter both the days and the fee. Leave both empty if every visit costs the full fee.');
+  const followUpDays = readWholeNumber(days, 'Days for a follow-up', { min: 1, max: 365 });
+  const followUpFee = readPrice(fee, 'The follow-up fee');
+  if (followUpFee > fullFee) throw ApiError.badRequest("The follow-up fee can't be more than the consultation fee");
+  return { followUpDays, followUpFee };
+}
+
 /**
  * Fields left out stay as they are, so that two people changing different things
  * don't undo each other. The weekly hours are always the whole week. Appointments
@@ -131,6 +144,12 @@ export async function updateDoctor(user, doctorId, body) {
     ...(has('slotMinutes') && { slotMinutes: readWholeNumber(body.slotMinutes, 'Minutes per appointment', { min: 5, max: 240 }) }),
     ...(has('consultationFee') && { consultationFee: readPrice(body.consultationFee, 'Consultation fee') }),
   };
+  const changesFollowUp = has('followUpDays') || has('followUpFee');
+  if (changesFollowUp || has('consultationFee')) {
+    const { followUpDays = before.followUpDays, followUpFee = before.followUpFee } = body;
+    const followUp = readFollowUp({ followUpDays, followUpFee }, profile.consultationFee ?? before.consultationFee);
+    if (changesFollowUp) Object.assign(profile, followUp);
+  }
   const hours = has('hours') ? readHours(body.hours) : null;
 
   await prisma.$transaction([

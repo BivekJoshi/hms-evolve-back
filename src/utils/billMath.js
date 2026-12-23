@@ -11,6 +11,19 @@ export const toRupees = (paisa) => paisa / 100;
 /** `percent` (two decimals at most) of an amount, to the paisa. */
 export const percentOf = (rupees, percent) => toRupees(Math.round((toPaisa(rupees) * Math.round(Number(percent) * 100)) / 10_000));
 
+/** The order in which a discount is shared out between the kinds of line; what is never taxed comes after them. */
+export const DISCOUNT_ORDER = ['CONSULTATION', 'SERVICE', 'MEDICINE', 'LAB', 'IMAGING', 'BED'];
+
+/**
+ * One line's part of its bill's discount, in paisa. `before` is what the lines before it come
+ * to, in DISCOUNT_ORDER. Rounding the running total, not each part, makes the parts add up to
+ * the discount, and those of one kind to what its tax was worked out on.
+ */
+export function discountPart({ amount, before, subtotal, discount }) {
+  const upTo = (sum) => (subtotal ? Math.round((discount * sum) / subtotal) : 0);
+  return upTo(before + amount) - upTo(before);
+}
+
 /**
  * `lines`: `[{ kind, quantity, unitPrice, taxIncluded }]`, `rules`: the active tax
  * rules, `discount` in rupees. Tax is added on top of the price, after the
@@ -30,11 +43,9 @@ export function calculateBill(lines, rules, discount = 0) {
 
   const taxable = { ALL: 0 };
   let before = 0;
-  for (const kind of ['CONSULTATION', 'SERVICE', 'MEDICINE', 'LAB', 'IMAGING', 'BED']) {
+  for (const kind of DISCOUNT_ORDER) {
     const size = sum(lines.filter((line) => line.kind === kind && !line.taxIncluded).map(amount));
-    // Rounding the running total, not each share, makes the shares add up to the discount.
-    const share = (upTo) => (subtotal ? Math.round((off * upTo) / subtotal) : 0);
-    taxable[kind] = size - (share(before + size) - share(before));
+    taxable[kind] = size - discountPart({ amount: size, before, subtotal, discount: off });
     taxable.ALL += taxable[kind];
     before += size;
   }

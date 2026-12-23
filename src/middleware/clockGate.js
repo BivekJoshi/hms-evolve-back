@@ -8,7 +8,9 @@ const LOOKING = ['GET', 'HEAD', 'OPTIONS'];
 const ALWAYS_OPEN = [
   /^\/hr\/me\//, // the buttons themselves, and a person's own report, leave and notes
   /^\/notifications\/read$/,
+  /^\/incidents\/unnamed$/, // starting the day just for this would show who sent it
   /^\/(appointments|admissions)\/\d+\/check-medicines$/, // sent like a change, but only looks
+  /^\/lists\/[a-z-]+\/check$/,
 ];
 
 /**

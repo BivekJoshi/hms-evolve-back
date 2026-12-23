@@ -1,4 +1,5 @@
 import { ACCOUNTS } from '../../config/accounts.js';
+import { MEAL_TIMES } from '../../config/meals.js';
 import prisma from '../../lib/prisma.js';
 import { hospitalPlanSelect, publicHospitalSelect, sessionUserSelect } from '../../lib/selects.js';
 import { slugsFor } from '../../utils/siteAddress.js';
@@ -28,6 +29,7 @@ async function createHospital({ hospitalName, hospitalPhone, adminName, email, h
         slug: await findFreeSlug(tx, hospitalName),
         phone: hospitalPhone,
         accounts: { create: ACCOUNTS },
+        mealTimes: { create: MEAL_TIMES },
         sitePages: { create: firstHome() },
         kyb: {
           create: {

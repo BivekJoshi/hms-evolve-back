@@ -138,6 +138,9 @@ test('how often a medicine is given, read from the words of the doctor', () => {
   const hours = (text) => hoursBetween(text);
   assert.deepEqual(['Once a day', 'OD', 'Twice a day', 'twice daily', 'BD', 'Three times a day', 'TDS', '4 times a day', 'qid', 'Every 6 hours', 'q8h', '4-hourly', 'At bedtime'].map(hours), [24, 24, 12, 12, 12, 8, 8, 6, 6, 6, 8, 4, 24]);
   assert.deepEqual(['When needed', 'SOS', 'Every 4 hours when needed', 'Alternate days', 'Stat', '', null, 'Every 0 hours'].map(hours), Array(8).fill(null));
+  // In other words, and by the numbers for morning, noon and night.
+  assert.deepEqual(['Three times daily', '2 times daily', 'thrice a day', 'Every morning and evening', 'morning, noon and night', 'b.d.', 'Every six hours', '1-0-1', '1+1+1 after food', '½ - 0 - ½', '0-0-1'].map(hours), [8, 12, 8, 12, 8, 12, 6, 12, 8, 12, 24]);
+  assert.deepEqual(['5 times daily', 'Twice weekly', 'Once daily on alternate days', 'Every 3 days', 'Morning or night', '0-0-0', '12-12-2026'].map(hours), Array(7).fill(null), 'not guessed at');
 
   const at = (hour) => new Date(Date.UTC(2026, 0, 1, hour));
   const next = (values, now) => nextDose({ frequency: 'Every 8 hours', orderedAt: at(0), ...values }, at(now));
@@ -203,4 +206,25 @@ test('a late dose shows on the chart and on the board, until it is written down 
   await doctor.me.post(`${stay}/chart/stops`, { prescribedId: again.id, reason: 'No fever' });
   assert.deepEqual(await board(), []);
   assert.ok(medicines.length);
+});
+
+test('a medicine ordered again is the same medicine: due after the last dose, and asked about when just given', async () => {
+  const { nurse, doctor, stay, give } = await newStay();
+  await give({ givenAt: ago(20) });
+  const reorder = await doctor.me.post(`${stay}/rounds`, { findings: 'Same', medicines: [{ name: 'Paracetamol', dose: '2 tablets', frequency: 'Every 6 hours' }], editor: key() });
+  assert.equal(reorder.status, 201);
+  const [again] = (await nurse.get(`${stay}/chart`)).chart.medicines;
+  const hoursTo = (dueAt) => Math.round((new Date(dueAt) - Date.now()) / 3_600_000);
+  assert.equal(hoursTo(again.due.dueAt), 6);
+  assert.equal(hoursTo((await nurse.get('/hospital/ward-board')).wards[0].patients[0].doses[0].dueAt), 6, 'and on the board');
+  assert.equal((await give({ prescribedId: again.id })).code, 'GIVEN_RECENTLY');
+  assert.equal((await give({ prescribedId: again.id, again: true })).status, 201);
+});
+
+test('a dose written down late is held against every dose around that time, not only the last one', async () => {
+  const { give } = await newStay();
+  await give({ givenAt: ago(8 * 60) });
+  await give({ givenAt: ago(60) });
+  assert.equal((await give({ givenAt: ago(8 * 60 + 10) })).code, 'GIVEN_RECENTLY');
+  assert.equal((await give({ givenAt: ago(4 * 60) })).status, 201);
 });

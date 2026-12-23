@@ -3,7 +3,7 @@ import { ApiError } from '../../utils/ApiError.js';
 import { isStillTaken } from '../../utils/doseTimes.js';
 import { inCommon, isAllergicTo, isCalled, isSameMedicine } from '../../utils/medicineMatch.js';
 import { readText } from '../../utils/readBody.js';
-import { activePairs, lookUp } from './medicineSafety.service.js';
+import { activePairs, contentsOf, lookUp } from './medicineSafety.service.js';
 
 /**
  * Looking at a prescription before it counts: allergies, pairs the hospital warns
@@ -49,6 +49,7 @@ export async function checkMedicines(hospitalId, patientId, medicines, { beside 
   const described = await lookUp(hospitalId, [...medicines, ...others]);
   const fresh = described.slice(0, medicines.length);
   const known = described.slice(medicines.length);
+  const contents = await contentsOf(hospitalId, allergies.map(({ substance }) => substance));
 
   const warnings = new Map();
   const warn = (kind, level, text, positions) => {
@@ -56,9 +57,12 @@ export async function checkMedicines(hospitalId, patientId, medicines, { beside 
   };
 
   fresh.forEach((medicine, index) => {
-    for (const { substance, reaction, isSevere } of allergies) {
-      if (isAllergicTo(medicine, substance)) warn('ALLERGY', isSevere ? 'STOP' : 'REASON', `${medicine.name}: the patient is allergic to ${substance}${reaction ? ` (${reaction})` : ''}`, [index + 1]);
-    }
+    allergies.forEach(({ substance, reaction, isSevere }, i) => {
+      const cause = [substance, ...contents[i]].find((name) => isAllergicTo(medicine, name));
+      if (!cause) return;
+      const what = cause === substance ? substance : `${substance}, which contains ${cause}`;
+      warn('ALLERGY', isSevere ? 'STOP' : 'REASON', `${medicine.name}: the patient is allergic to ${what}${reaction ? ` (${reaction})` : ''}`, [index + 1]);
+    });
   });
   fresh.forEach((medicine, index) => {
     const rest = [
@@ -74,6 +78,16 @@ export async function checkMedicines(hospitalId, patientId, medicines, { beside 
   });
   const order = { STOP: 0, REASON: 1, NOTE: 2 };
   return [...warnings.values()].sort((a, b) => order[a.level] - order[b.level]);
+}
+
+/**
+ * Allergies that speak against medicines already ordered, and that no doctor has answered:
+ * often nobody asks before the patient is on the ward. `lines` are prescribed medicines
+ * with the `warnings` their consultation keeps.
+ */
+export async function unansweredAllergies(hospitalId, patientId, lines) {
+  const warnings = await checkMedicines(hospitalId, patientId, lines);
+  return warnings.filter(({ kind, text, positions: [position] }) => kind === 'ALLERGY' && !lines[position - 1].consultation.warnings.includes(text));
 }
 
 /** Refuse what can't be given to someone who nearly died of it. `wayOut` says what to do. */

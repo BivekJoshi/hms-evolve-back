@@ -64,6 +64,23 @@ test('a hospital signs up, is verified, and reaches its dashboard', async () => 
   assert.deepEqual([notice.page, notice.text], ['WEBSITE', 'Your hospital is verified. Its web page is online now: see what it says.']);
 });
 
+test('two who decide on a hospital at the same moment: the first counts, and the hospital hears one thing', async () => {
+  const platform = await newSuperAdmin();
+  const { plan } = await platform.post('/platform/plans', { name: 'For two', priceMonthly: 100 });
+  for (let round = 0; round < 3; round++) {
+    const { id: hospitalId } = (await newAdmin()).signup.hospital;
+    await prisma.hospital.update({ where: { id: hospitalId }, data: { planId: plan.id } });
+    await prisma.hospitalKyb.upsert({ where: { hospitalId }, update: { status: 'SUBMITTED' }, create: { hospitalId, status: 'SUBMITTED' } });
+    const decide = (what) => platform.post(`/platform/kyb/${hospitalId}/${what}`, { reason: 'The scan can’t be read' });
+    const answers = await Promise.all(['approve', 'reject', 'approve'].map(decide));
+    assert.deepEqual(answers.map((answer) => answer.code ?? answer.status).sort(), [200, 'KYB_NOT_SUBMITTED', 'KYB_NOT_SUBMITTED']);
+    const isApproved = answers[1].status !== 200;
+    const { status, kyb } = await prisma.hospital.findUnique({ where: { id: hospitalId }, select: { status: true, kyb: { select: { status: true } } } });
+    assert.deepEqual([status, kyb.status], isApproved ? ['ACTIVE', 'APPROVED'] : ['PENDING_KYB', 'REJECTED']);
+    assert.equal(await prisma.notice.count({ where: { hospitalId } }), isApproved ? 1 : 0);
+  }
+});
+
 test("a verified hospital's printed details are put right by the platform only, and its admin is told", async () => {
   const platform = await newSuperAdmin();
   const { me, signup } = await newAdmin();

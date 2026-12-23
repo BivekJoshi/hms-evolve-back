@@ -198,6 +198,25 @@ test('without a doctor: the desk orders for someone who came only for tests', as
   assert.equal((await lab.post('/hospital/lab/orders', { patientId: patient.id, testIds: [blood.id] })).status, 403);
 });
 
+test('a test that is not done yet is asked about, and then ordered again: a second culture, or one never paid for', async () => {
+  const { admin, desk, patient, blood, urine, order, payFor, sample } = await newLab();
+  const { id: first } = await order([blood.id]);
+  // Weeks later another doctor neither sees that order in the visit nor may cancel it.
+  const other = await newDoctor(admin, { name: 'Dr Other' });
+  const { appointment } = await desk.post('/hospital/appointments/walk-in', { ...HERE, patientId: patient.id, doctorId: other.id });
+  const again = (more) => other.me.post(`/hospital/appointments/${appointment.id}/lab-orders`, { testIds: [blood.id, urine.id], ...more });
+  const refused = await again();
+  assert.equal(refused.code, 'ALREADY_ORDERED');
+  assert.match(refused.message, /^Already ordered for this patient: Blood count \(.+, \d+ \w+ \d{4}, not paid yet\)\.$/);
+  const { visit } = await again({ anyway: ['ALREADY_ORDERED'] });
+  assert.deepEqual(visit.labOrders.map((row) => [row.status, row.tests.length]), [['UNPAID', 2]]);
+
+  await payFor(first, 300);
+  await sample(first);
+  assert.match((await again()).message, /Blood count \(.+, waiting for the results\), Blood count \(Dr Other, .+, not paid yet\), Urine test \(Dr Other, /);
+  assert.equal((await desk.post('/hospital/lab/orders', { patientId: patient.id, testIds: [urine.id], anyway: ['ALREADY_ORDERED'] })).status, 201, 'the desk too');
+});
+
 test('money: paid once, taxed by the lab rule, refunded before the lab starts or after it is done', async () => {
   const { admin, desk, lab, blood, order, payFor, sample, results } = await newLab();
   await admin.post('/hospital/tax-rules', { name: 'Lab tax', ratePercent: 10, appliesTo: 'LAB' });
@@ -227,6 +246,9 @@ test('cancelling: only before the lab starts, and a doctor only their own', asyn
   const second = await order([blood.id]);
   const { bill } = await payFor(second.id, 300);
   assert.equal((await desk.post(`/hospital/lab/orders/${second.id}/cancel`)).order.status, 'CANCELLED');
+  const told = (await admin.get('/hospital/notifications')).rows.filter((notice) => notice.page === 'BILL');
+  assert.deepEqual(told.map((notice) => notice.targetId), [bill.id], 'the money is to go back, not for the unpaid one');
+  assert.ok(!told[0].text.includes('Blood count'));
   assert.equal((await sample(second.id)).code, 'CANCELLED');
   assert.equal((await admin.post(`/hospital/bills/${bill.id}/refund`, { reason: 'Cancelled', method: 'CASH' })).status, 200);
 
@@ -282,4 +304,14 @@ test('the queue: urgent first, found by patient or sample number', async () => {
   assert.equal(queue.counts.WAITING, 3);
   const { samples } = (await sample(ids[2])).order;
   assert.ok((await lab.get(`/hospital/lab/orders?search=${samples[0].sampleNo}`)).rows.some((row) => row.id === ids[2]));
+});
+
+test('to pay: the latest first, so orders nobody ever paid for do not push today off the first page', async () => {
+  const { desk, arrive, blood, order } = await newLab();
+  const ids = [];
+  for (const isUrgent of [true, false, false]) {
+    const patient = await newPatient(desk);
+    ids.unshift((await order([blood.id], { isUrgent }, await arrive(patient.id))).id);
+  }
+  assert.deepEqual((await desk.get('/hospital/lab/orders?status=UNPAID')).rows.map((row) => row.id), ids);
 });

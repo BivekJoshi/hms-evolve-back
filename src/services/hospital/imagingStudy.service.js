@@ -2,7 +2,7 @@ import { ImagingKind } from '@prisma/client';
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { paginate } from '../../utils/pagination.js';
-import { readChoice, readFlag, readPrice, readText } from '../../utils/readBody.js';
+import { readChoice, readFields, readFlag, readPrice, readText } from '../../utils/readBody.js';
 
 /** The X-rays, ultrasounds and scans a hospital does, and their prices. */
 
@@ -24,13 +24,15 @@ export async function listStudies(hospitalId, query) {
   return { ...page, rows: page.rows.map(toStudy) };
 }
 
+export const STUDY_FIELDS = {
+  name: (body) => readText(body, 'name', 'Name', { maxLength: 160, required: true }),
+  kind: (body) => readChoice(body.kind, Object.values(ImagingKind), 'Choose what kind of picture it is'),
+  price: (body) => readPrice(body.price, 'Price'),
+  preparation: (body) => readText(body, 'preparation', 'What the patient does beforehand', { maxLength: 255 }),
+};
+
 async function readStudy(hospitalId, body, exceptId) {
-  const data = {
-    name: readText(body, 'name', 'Name', { maxLength: 160, required: true }),
-    kind: readChoice(body.kind, Object.values(ImagingKind), 'Choose what kind of picture it is'),
-    price: readPrice(body.price, 'Price'),
-    preparation: readText(body, 'preparation', 'What the patient does beforehand', { maxLength: 255 }),
-  };
+  const data = readFields(STUDY_FIELDS, body);
   const taken = await prisma.imagingStudy.findFirst({
     where: { hospitalId, name: { equals: data.name, mode: 'insensitive' }, ...(exceptId ? { id: { not: exceptId } } : {}) },
     select: { id: true },

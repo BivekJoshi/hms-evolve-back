@@ -58,6 +58,18 @@ export async function cancelCharges(tx, user, where, cancelReason = null) {
   return count;
 }
 
+/** What the request key of a charge for a unit of blood begins with; the match follows (bloodRequest.service.js). */
+export const BLOOD_CHARGE = 'blood-';
+
+/** The final bill of a stay was refunded: blood that came back after it was paid is not on the next one. */
+export async function dropReturnedBlood(tx, user, admissionId) {
+  const charges = await tx.admissionCharge.findMany({ where: { admissionId, cancelledAt: null, requestKey: { startsWith: BLOOD_CHARGE } }, select: { id: true, requestKey: true } });
+  const matchOf = ({ requestKey }) => Number(requestKey.slice(BLOOD_CHARGE.length)) || 0;
+  const returned = await tx.bloodMatch.findMany({ where: { id: { in: charges.map(matchOf) }, hospitalId: user.hospitalId, endedAt: { not: null } }, select: { id: true } });
+  const ids = charges.filter((charge) => returned.some(({ id }) => id === matchOf(charge))).map(({ id }) => id);
+  if (ids.length) await cancelCharges(tx, user, { id: { in: ids } }, 'Not used');
+}
+
 export const accountSelect = {
   stays: {
     select: { id: true, wardName: true, bedName: true, dailyPrice: true, startedAt: true, endedAt: true },
@@ -65,21 +77,25 @@ export const accountSelect = {
   },
   charges: {
     where: { cancelledAt: null },
-    select: { kind: true, serviceId: true, description: true, quantity: true, unitPrice: true, taxIncluded: true },
+    select: {
+      kind: true, serviceId: true, description: true, quantity: true, unitPrice: true, taxIncluded: true, surgeryId: true, orderStudyId: true, carriedOutById: true,
+      doctorChanges: { select: { doctorId: true }, orderBy: { id: 'desc' }, take: 1 },
+    },
     orderBy: { id: 'asc' },
   },
 };
 
-/** The account as bill lines: days in each ward, then the charges, with the same thing at the same price added up. */
+/** The account as bill lines: days in each ward, then the charges, with the same thing at the same price by the same doctor added up. */
 export function accountLines({ stays, charges }, until) {
   const beds = bedDays(stays, until)
     .filter((stay) => stay.days > 0)
     .map((stay) => ({ kind: 'BED', serviceId: null, description: `Bed: ${stay.wardName}`, quantity: stay.days, unitPrice: stay.dailyPrice, taxIncluded: false }));
 
   const lines = new Map();
-  for (const { unitPrice, ...line } of [...beds, ...charges]) {
+  const done = charges.map(({ doctorChanges: [change], ...charge }) => ({ ...charge, carriedOutById: change ? change.doctorId : charge.carriedOutById }));
+  for (const { unitPrice, ...line } of [...beds, ...done]) {
     const price = Number(unitPrice);
-    const key = JSON.stringify([line.kind, line.serviceId, line.description, price, line.taxIncluded]);
+    const key = JSON.stringify([line.kind, line.serviceId, line.description, price, line.taxIncluded, line.surgeryId, line.orderStudyId, line.carriedOutById]);
     const same = lines.get(key);
     if (same) same.quantity += line.quantity;
     else lines.set(key, { ...line, unitPrice: price });

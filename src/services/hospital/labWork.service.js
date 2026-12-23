@@ -3,11 +3,11 @@ import { ApiError } from '../../utils/ApiError.js';
 import { isCritical, judge, rangeFor, readNumber } from '../../utils/labRange.js';
 import { fromDateColumn } from '../../utils/localTime.js';
 import { isId, readText } from '../../utils/readBody.js';
-import { raiseCritical } from './criticalResult.service.js';
+import { answeredBy, raiseCritical, sum } from './criticalResult.service.js';
 import { controlProblems } from './labControl.service.js';
 import { getLabOrder } from './labOrder.service.js';
 import { partSelect } from './labTest.service.js';
-import { notify, placeOf } from './notice.service.js';
+import { answerSelect, notify, tellAnswer } from './notice.service.js';
 import { closeSendOuts, outsideLabs, writeSendOut } from './sendOut.service.js';
 
 /**
@@ -20,13 +20,8 @@ async function lockOrder(tx, user, id) {
   const order = await tx.labOrder.findFirst({
     where: { id, hospitalId: user.hospitalId },
     select: {
-      id: true,
+      ...answerSelect,
       status: true,
-      patientId: true,
-      orderedById: true,
-      orderedBy: { select: { role: true } },
-      appointmentId: true,
-      admissionId: true,
       patient: { select: { name: true, gender: true, dateOfBirth: true } },
       samples: { where: { rejectedAt: null }, select: { id: true, type: true } },
       sendOuts: { where: { status: { not: 'CANCELLED' } }, select: { id: true, status: true, lab: { select: { name: true } }, tests: { select: { orderTestId: true } } } },
@@ -80,13 +75,13 @@ export async function takeSamples(user, id, body) {
   return getLabOrder(user, id);
 }
 
-/** A sample that can't be used. The order waits for another. */
+/** A sample that can't be used. The order waits for another, and those who can see to that are told. */
 export async function rejectSample(user, sampleId, body) {
   const rejectReason = readText(body, 'reason', 'Reason', { maxLength: 255, required: true });
   const sample = await prisma.labSample.findFirst({ where: { id: sampleId, hospitalId: user.hospitalId }, select: { orderId: true, type: true } });
   if (!sample) throw ApiError.notFound('Sample not found');
 
-  await prisma.$transaction(async (tx) => {
+  const order = await prisma.$transaction(async (tx) => {
     const order = await lockOrder(tx, user, sample.orderId);
     if (!order.samples.some((row) => row.id === sampleId)) throw ApiError.conflict('This sample was already rejected.', { code: 'REJECTED' });
     if (order.tests.some((test) => test.sample === sample.type && test.reports.length)) {
@@ -96,7 +91,14 @@ export async function rejectSample(user, sampleId, body) {
     if (away) throw ApiError.conflict(`This sample is at ${away.lab.name}. Cancel that first.`, { code: 'SENT_OUT' });
     await tx.labSample.update({ where: { id: sampleId }, data: { rejectedAt: new Date(), rejectedById: user.id, rejectReason } });
     await tx.labOrder.update({ where: { id: order.id }, data: { status: 'WAITING' } });
+    return order;
   });
+  const text = `A new sample is needed from ${order.patient.name}. The last one can't be used: ${rejectReason}`;
+  await tellAnswer(user, order, 'LAB', { text });
+  if (order.admissionId) {
+    const nurses = await prisma.patientNurse.findMany({ where: { admissionId: order.admissionId, endedAt: null }, select: { nurseId: true } });
+    await notify(user, { to: nurses.map(({ nurseId }) => nurseId), text, page: 'STAY', targetId: order.admissionId });
+  }
   return getLabOrder(user, sample.orderId);
 }
 
@@ -166,6 +168,7 @@ export async function saveResults(user, id, body) {
     const reported = reportedTests(order);
     let isCorrected = false;
     const critical = [];
+    const toldAgain = [];
     const outside = outsideLabs(order.sendOuts);
     const problems = await controlProblems(tx, user.hospitalId, order.tests.filter((test) => !outside.has(test.id)).map((test) => test.testId));
     const patient = { ...order.patient, dateOfBirth: fromDateColumn(order.patient.dateOfBirth) };
@@ -200,6 +203,7 @@ export async function saveResults(user, id, body) {
       });
       const raised = await raiseCritical(tx, user, order, { reportId, orderTestId: test.id, rows });
       if (raised) critical.push(raised);
+      else if (latest) toldAgain.push(...(await answeredBy(tx, test.id)).map((doctorId) => ({ doctorId, summary: sum(rows) })));
       reported.add(test.id);
       isCorrected ||= Boolean(latest);
     }
@@ -208,13 +212,17 @@ export async function saveResults(user, id, body) {
     const status = progress(order, inUse, reported);
     await tx.labOrder.update({ where: { id }, data: { status, ...(status === 'DONE' && order.status !== 'DONE' ? { doneAt: new Date() } : {}) } });
     const isReady = status === 'DONE' && order.status !== 'DONE';
-    return { order, critical, text: isReady || isCorrected ? `Lab results of ${order.patient.name} ${isReady ? 'are ready' : 'were corrected'}` : null };
+    return { order, critical, toldAgain, text: isReady || isCorrected ? `Lab results of ${order.patient.name} ${isReady ? 'are ready' : 'were corrected'}` : null };
   });
-  const place = placeOf(news.order, 'LAB');
   if (news.critical.length) {
-    const [{ doctorId }] = news.critical;
-    const text = `Critical: ${news.order.patient.name}, ${news.critical.map((item) => item.summary).join(', ')}`;
-    await notify(user, { ...(doctorId ? { to: [doctorId] } : { roles: ['DOCTOR'] }), text, isUrgent: true, ...place });
-  } else if (news.text) await notify(user, { to: [news.order.orderedById], text: news.text, ...place });
+    const urgent = { text: `Critical: ${news.order.patient.name}, ${news.critical.map((item) => item.summary).join(', ')}`, isUrgent: true };
+    if (news.critical[0].doctorId) await tellAnswer(user, news.order, 'LAB', urgent);
+    // Without a doctor of their own there is no page of the patient that every doctor may open.
+    else await notify(user, { ...urgent, roles: ['DOCTOR'], page: 'CRITICAL' });
+  } else if (news.text) await tellAnswer(user, news.order, 'LAB', { text: news.text });
+  // Whoever acted on the wrong result, if it is not the doctor who hears of it anyway.
+  for (const { doctorId, summary } of news.toldAgain) {
+    if (doctorId !== news.order.orderedById) await notify(user, { to: [doctorId], text: `Corrected: ${news.order.patient.name}, ${summary}. You answered the critical result before.`, page: 'CRITICAL', isUrgent: true });
+  }
   return getLabOrder(user, id);
 }

@@ -35,9 +35,22 @@ test('names: groups, spellings and what is inside, without taking one for anothe
     ['Ibuprofen 400mg tab', null, 'Aspirin'],
     ['Tramadol 50 mg', null, 'Penicillin, tramadol'],
     ['Morphine', null, 'Opioids'],
+    // As people type: a letter wrong, too few or in the wrong place, in the allergy or in the medicine.
+    ['Amoxicillin 500 mg', null, 'Penicilin'],
+    ['Amoxicillin 500 mg', null, 'allergic to pencilin'],
+    ['Amoxicilin 500 mg', null, 'Penicillin'],
+    ['Gentamycin 80 mg', null, 'Gentamicin'],
+    ['Diclofenac 50 mg', null, 'Asprin'],
+    ['Metronidazole 400 mg', null, 'metrondiazole'],
+    // One medicine under two names.
+    ['Lidocaine 2% injection', null, 'Lignocaine'],
+    ['Frusemide 40 mg', null, 'Furosemide'],
+    ['Cefadroxil 500 mg', null, 'Cephalosporins'],
+    ['Acetaminophen', null, 'Paracetamol'],
   ];
   for (const [name, contains, substance] of allergic) assert.ok(isAllergicTo(medicine(name, contains), substance), `${name} / ${substance}`);
   const fine = [['Ferrous sulphate 200 mg', 'Sulfa drugs'], ['Spironolactone', 'Iron'], ['Morphine', 'Tramadol'], ['Paracetamol 500 mg', 'Eggs'], ['Cefixime', 'Penicillin']];
+  fine.push(['Lincomycin', 'Vancomycin'], ['Domperidone', 'Risperidone'], ['Clotrimazole', 'Cotrimoxazole'], ['Cycloserine', 'Ciclosporin'], ['Fluconazole', 'Flucloxacillin'], ['Quinine', 'Quinidine']); // near, but not the same
   for (const [name, substance] of fine) assert.ok(!isAllergicTo(medicine(name), substance), `${name} / ${substance}`);
   assert.ok(!isCalled(medicine('Nystatin drops'), 'Statin'));
   assert.ok(!isCalled(medicine('Miconazole nitrate cream'), 'Nitrate'));
@@ -46,6 +59,7 @@ test('names: groups, spellings and what is inside, without taking one for anothe
   assert.equal(inCommon(medicine('Diclofenac 50'), medicine('Flexon', 'Ibuprofen, Paracetamol')), 'both NSAID');
   assert.equal(inCommon(medicine('Brand A', 'Zinc'), medicine('Brand B', 'zinc, Vitamin C')), 'both contain Zinc');
   assert.equal(inCommon(medicine('Cefixime'), medicine('Amoxicillin')), null);
+  assert.equal(inCommon(medicine('Lignocaine 2%'), medicine('Lidocaine gel')), 'the same medicine');
 
   const ago = (days) => new Date(Date.now() - days * 24 * 60 * 60_000);
   assert.ok(isStillTaken({ duration: '5 days', orderedAt: ago(4) }));
@@ -90,6 +104,20 @@ test('an allergy: the doctor writes why, and what nearly killed the patient is r
   const given = await pharmacist.post('/hospital/pharmacy/dispense', { consultationId, lines: [{ medicineId: amoxicillin.id, quantity: 2, prescribedId: prescription.lines[0].id }], allergiesAsked: true, allergyReason: 'I insist', payment: { method: 'CASH', requestKey: key(), expectedTotal: 2 } });
   assert.equal(given.code, 'SEVERE_ALLERGY');
   assert.equal(await prisma.dispense.count({ where: { hospitalId } }), 0);
+});
+
+test('an allergy counts as it was written down: misspelt, by its other name, or by the brand on the box', async () => {
+  const { doctor, visit, check, finish, list } = await newClinic();
+  await list({ name: 'Flexon', contains: 'Ibuprofen, Paracetamol' });
+  const path = await visit();
+  for (const substance of ['Penicilin', 'Lignocaine', 'Flexon tablet']) await doctor.me.post(`${path}/allergies`, { substance, reaction: 'Rash' });
+  assert.deepEqual((await check(path, ['Amoxicillin 500 mg', 'Lidocaine 2%', 'Diclofenac 50 mg', 'Azithromycin', 'Zinc'])).map(({ text }) => text), [
+    'Amoxicillin 500 mg: the patient is allergic to Penicilin (Rash)',
+    'Lidocaine 2%: the patient is allergic to Lignocaine (Rash)',
+    'Diclofenac 50 mg: the patient is allergic to Flexon tablet, which contains Ibuprofen (Rash)',
+  ]);
+  await doctor.me.post(`${path}/allergies`, { substance: 'Cefriaxone', isSevere: true });
+  assert.equal((await finish(path, [{ name: 'Ceftriaxone 1 g' }], { warningReason: 'I insist' })).code, 'SEVERE_ALLERGY');
 });
 
 test("pairs: the pharmacist's list, against this prescription and what the patient already takes", async () => {
@@ -174,6 +202,44 @@ test('on the ward: a round is checked against what is ordered, and a high-alert 
   assert.equal((await give(1, { again: true, notChecked: true })).status, 400);
   const alone = await give(1, { again: true, notChecked: true, note: 'Alone at night' });
   assert.deepEqual([alone.chart.medicines[1].entries[0].needsCheck, alone.chart.medicines[1].entries[0].checkedBy], [true, null]);
+});
+
+test('an allergy written down after the order: the doctors hear of it, and the next dose is asked about', async () => {
+  const { admin, desk, doctor, patient } = await newClinic();
+  const { me: nurse } = await newStaff(admin, 'NURSE', 'Maya');
+  const onCall = await newDoctor(admin);
+  const { wards } = await admin.post('/hospital/wards', { name: 'General', dailyPrice: 100, bedCount: 1 });
+  const { admission } = await desk.post('/hospital/admissions', { patientId: patient.id, doctorId: doctor.id, bedId: wards[0].beds[0].id });
+  const stay = `/hospital/admissions/${admission.id}`;
+  await onCall.me.post(`${stay}/rounds`, { medicines: [{ name: 'Amoxicillin 500 mg', duration: '5 days' }, { name: 'Zinc' }], editor: key() });
+  const give = async (name, more) => {
+    const { chart } = await nurse.get(`${stay}/chart`);
+    return nurse.post(`${stay}/chart/medicines`, { prescribedId: chart.medicines.find((row) => row.name === name).id, outcome: 'GIVEN', requestKey: key(), ...more });
+  };
+  const newest = async (who) => (await who.get('/hospital/notifications')).rows[0];
+  assert.equal((await give('Amoxicillin 500 mg')).status, 201);
+  await nurse.post(`${stay}/allergies`, { substance: 'Dust' });
+  assert.equal(await newest(doctor.me), undefined, 'nothing ordered goes against it');
+
+  await nurse.post(`${stay}/allergies`, { substance: 'Penicillin', reaction: 'Rash' });
+  for (const who of [doctor.me, onCall.me]) {
+    const { text, page, targetId, isUrgent } = await newest(who);
+    assert.match(text, /Amoxicillin 500 mg: the patient is allergic to Penicillin \(Rash\)/);
+    assert.deepEqual([page, targetId, isUrgent], ['STAY', admission.id, true]);
+  }
+  const again = { again: true };
+  const asked = await give('Amoxicillin 500 mg', again);
+  assert.equal(asked.code, 'ALLERGY_MATCH');
+  assert.match(asked.message, /allergic to Penicillin \(Rash\).*before you give it/);
+  assert.equal((await give('Zinc')).status, 201);
+  assert.equal((await give('Amoxicillin 500 mg', { ...again, outcome: 'HELD', note: 'Asked the doctor' })).status, 201);
+  const anyway = { ...again, anyway: ['ALLERGY_MATCH'] };
+  assert.equal((await give('Amoxicillin 500 mg', anyway)).status, 400, 'what the doctor said is written down');
+  assert.equal((await give('Amoxicillin 500 mg', { ...anyway, note: 'On the phone: only a rash as a child' })).status, 201);
+
+  // Ordered by a doctor who knew: they have written why, and nobody is asked again.
+  await doctor.me.post(`${stay}/rounds`, { medicines: [{ name: 'Ampicillin 1 g' }], warningReason: 'Only a rash as a child', editor: key() });
+  assert.equal((await give('Ampicillin 1 g')).status, 201);
 });
 
 test("templates: the doctor's own, shared if they like, and changed by nobody else", async () => {

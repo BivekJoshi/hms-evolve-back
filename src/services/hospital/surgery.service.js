@@ -5,6 +5,7 @@ import { sayMoment } from '../../utils/localTime.js';
 import { readChoice, readFlag, readId, readMoment, readText, readWholeNumber } from '../../utils/readBody.js';
 import { findDoctor } from './doctor.service.js';
 import { notify } from './notice.service.js';
+import { assertAlive } from './patientBooking.service.js';
 import { addCharges, assertAdmitted, lockStay } from './stayAccount.service.js';
 import { findStayOf, getSurgery } from './surgeryView.service.js';
 
@@ -74,7 +75,9 @@ const TAKEN = {
 async function writePlan(user, admissionId, write) {
   try {
     return await prisma.$transaction(async (tx) => {
-      assertAdmitted(await lockStay(tx, user, admissionId));
+      const stay = await lockStay(tx, user, admissionId);
+      assertAdmitted(stay);
+      await assertAlive(tx, stay.patientId);
       await tx.$queryRaw`SELECT id FROM operating_rooms WHERE hospital_id = ${user.hospitalId} ORDER BY id FOR UPDATE`;
       return write(tx);
     });
@@ -157,12 +160,35 @@ export async function cancelSurgery(user, id, body) {
   return surgery;
 }
 
-/** When a stay ends: nobody goes home from the theatre, and what was still planned won't happen. Call it with the stay locked. */
+/**
+ * When a stay ends: nobody goes home from the theatre, and what was still planned won't
+ * happen. Call it with the stay locked. Answers with the ids of what it cancelled, for
+ * tellCancelled() once that is saved.
+ */
 export async function endSurgeriesOf(tx, user, admissionId) {
   if (await tx.surgery.count({ where: { admissionId, status: { in: ['IN_THEATRE', 'RECOVERY'] } } })) {
     throw ApiError.conflict('This patient is still in the theatre or in recovery.', { code: 'IN_THEATRE' });
   }
-  await tx.surgery.updateMany({ where: { admissionId, status: 'PLANNED' }, data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledById: user.id, cancelReason: 'The patient left the hospital' } });
+  return cancelPlanned(tx, user, { admissionId }, 'The patient left the hospital');
+}
+
+/** Cancel every operation still planned `where`, and answer with their ids. */
+export async function cancelPlanned(tx, user, where, cancelReason) {
+  const planned = await tx.surgery.findMany({ where: { ...where, status: 'PLANNED' }, select: { id: true } });
+  const ids = planned.map((surgery) => surgery.id);
+  await tx.surgery.updateMany({ where: { id: { in: ids }, status: 'PLANNED' }, data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledById: user.id, cancelReason } });
+  return ids;
+}
+
+/** Those who would have operated hear that these operations were cancelled. */
+export async function tellCancelled(user, ids) {
+  if (!ids.length) return;
+  const person = { select: { id: true } };
+  const surgeries = await prisma.surgery.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, startsAt: true, isEmergency: true, surgeon: person, anaesthetist: person, admission: { select: { patient: { select: { name: true } } } } },
+  });
+  for (const { admission, ...surgery } of surgeries) await tellTeam(user, { ...surgery, patient: admission.patient }, 'Operation cancelled');
 }
 
 // -----------------------------------------------------------------------------
@@ -209,7 +235,7 @@ export async function checkSurgery(user, id, body) {
       await tx.surgeryCheck.create({ data: { surgeryId: id, step, items, note, createdById: user.id } });
       if (step === 'TIME_OUT' && surgery.serviceId) {
         const service = await tx.service.findUnique({ where: { id: surgery.serviceId }, select: { id: true, name: true, price: true } });
-        await addCharges(tx, user, admissionId, [{ kind: 'SERVICE', serviceId: service.id, description: service.name, quantity: 1, unitPrice: service.price }], { requestKey: `surgery-${id}` });
+        await addCharges(tx, user, admissionId, [{ kind: 'SERVICE', serviceId: service.id, description: service.name, quantity: 1, unitPrice: service.price }], { requestKey: `surgery-${id}`, surgeryId: id });
       }
     });
   } catch (error) {

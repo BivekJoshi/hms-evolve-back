@@ -338,6 +338,53 @@ test('admitted by mistake: cancelled while nothing was done, and the deposit sta
   assert.equal((await desk.post(`${second.path}/cancel`, {})).code, 'HAS_RECORDS');
 });
 
+test('admitted by mistake: not once a nurse has written on the chart, unless the entry was the mistake', async () => {
+  const { desk, nurse, admitted } = await newWard();
+  const { path } = await admitted();
+  const { chart } = await nurse.post(`${path}/chart/fluids`, { kind: 'DRIP', amountMl: 500, requestKey: key() });
+  assert.equal((await desk.post(`${path}/cancel`, {})).code, 'HAS_RECORDS');
+  assert.equal((await nurse.post(`${path}/chart/fluids/${chart.fluids[0].id}/cancel`, { reason: 'Another patient' })).status, 200);
+  assert.equal((await nurse.post(`${path}/chart/notes`, { text: 'Came in walking', requestKey: key() })).status, 201);
+  assert.equal((await desk.post(`${path}/cancel`, {})).code, 'HAS_RECORDS');
+});
+
+test('after a death: how the stay ends follows, nothing new is ordered, and what was given before is still written', async () => {
+  const { doctor, doctorId, nurse, desk, pharmacist, admin, patient, blood, medicine, admitted, summary } = await newWard();
+  const { path } = await admitted();
+  await doctor.post(`${path}/rounds`, { findings: 'Weak', medicines: [{ name: 'Ceftriaxone', medicineId: medicine.id, dose: '1 g', quantity: 5 }], editor: key() });
+  await summary(path);
+  const { study } = await admin.post('/hospital/imaging/studies', { name: 'Chest X-ray', kind: 'XRAY', price: 500 });
+  const { room } = await admin.post('/hospital/theatre/rooms', { name: 'Theatre 1' });
+  const { medicine: open } = await pharmacist.post('/hospital/pharmacy/medicines', { name: 'Paracetamol', form: 'TABLET', price: 2, saleRule: 'ANYONE' });
+  await pharmacist.post('/hospital/pharmacy/stock/receive', { medicineId: open.id, batchNo: 'P1', expiresOn: '2030-01-01', quantity: 10, requestKey: key() });
+  const diedAt = new Date();
+  const record = `/hospital/records/${patient.id}`;
+  assert.equal((await doctor.post(`${record}/death`, { diedAt: diedAt.toISOString(), place: 'HERE', cause: 'Sepsis' })).status, 201);
+  assert.equal((await doctor.get(path)).admission.outcome, 'DIED', 'the summary said home');
+
+  const [ordered] = (await nurse.get(`${path}/chart`)).chart.medicines;
+  const round = { findings: 'Family told', editor: key() };
+  const surgery = { admissionId: Number(path.split('/').at(-1)), operation: 'Drain', roomId: room.id, surgeonId: doctorId, startsAt: new Date(Date.now() + 3_600_000).toISOString(), minutes: 30, requestKey: key() };
+  const give = (givenAt) => nurse.post(`${path}/chart/medicines`, { prescribedId: ordered.id, outcome: 'GIVEN', givenAt: givenAt.toISOString(), requestKey: key() });
+  for (const [what, answer] of Object.entries({
+    'tests at the desk': await desk.post('/hospital/lab/orders', { patientId: patient.id, testIds: [blood.id] }),
+    'tests on the ward': await doctor.post(`${path}/lab-orders`, { testIds: [blood.id] }),
+    'a scan': await desk.post('/hospital/imaging/orders', { patientId: patient.id, studyIds: [study.id] }),
+    'medicines on a round': await doctor.post(`${path}/rounds`, { ...round, medicines: [{ name: 'Paracetamol' }] }),
+    'an operation': await doctor.post('/hospital/theatre/surgeries', surgery),
+    'a dose': await give(new Date(diedAt.getTime() + 1000)),
+    'a sale': await pharmacist.post('/hospital/pharmacy/dispense', { patientId: patient.id, lines: [{ medicineId: open.id, quantity: 1 }], allergiesAsked: true, ...pay(2) }),
+  })) {
+    assert.equal(answer.code, 'PATIENT_DIED', `${what}: ${answer.status} ${answer.message}`);
+  }
+  assert.equal((await doctor.post(`${path}/rounds`, round)).status, 201, 'a note can still be written');
+  assert.equal((await give(new Date(diedAt.getTime() - 1000))).status, 201, 'given before, written down now');
+
+  assert.equal((await doctor.post(`${record}/death/cancel`, { reason: 'Wrong patient' })).status, 200);
+  const { outcome, readyAt } = (await doctor.get(path)).admission;
+  assert.deepEqual([outcome, readyAt], [null, null], 'a new summary says how they leave');
+});
+
 test('at the same moment: nothing slips past the final bill, and it is paid once', async () => {
   const { desk, nurse, general, service, admitted, summary } = await newWard();
   const stay = await admitted({ deposit: { treatment: 5000, method: 'CASH', requestKey: key() } });

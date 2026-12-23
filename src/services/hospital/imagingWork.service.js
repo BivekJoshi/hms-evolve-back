@@ -1,8 +1,9 @@
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { readText } from '../../utils/readBody.js';
+import { findWorkDoctors } from './workDoctor.service.js';
 import { getImagingOrder, notFound } from './imagingOrder.service.js';
-import { notify, placeOf } from './notice.service.js';
+import { answerSelect, tellAnswer } from './notice.service.js';
 
 /** Radiology's own work: taking the pictures and writing what they show. Every change locks the order first. */
 
@@ -15,16 +16,11 @@ async function changeStudy(user, orderId, studyId, change) {
     const order = await tx.imagingOrder.findFirst({
       where: { id: orderId, hospitalId: user.hospitalId },
       select: {
-        id: true,
+        ...answerSelect,
         status: true,
         doneAt: true,
-        orderedById: true,
-        appointmentId: true,
-        admissionId: true,
-        patientId: true,
-        orderedBy: { select: { role: true } },
         patient: { select: { name: true } },
-        studies: { select: { id: true, name: true, takenAt: true, reports: { select: { version: true, findings: true, impression: true, readBy: true }, orderBy: { version: 'desc' }, take: 1 } } },
+        studies: { select: { id: true, name: true, takenAt: true, reports: { select: { version: true, findings: true, impression: true, readBy: true, readById: true }, orderBy: { version: 'desc' }, take: 1 } } },
       },
     });
     const study = order?.studies.find((item) => item.id === studyId);
@@ -42,7 +38,7 @@ async function changeStudy(user, orderId, studyId, change) {
     const isReady = status === 'DONE' && order.status !== 'DONE';
     return (isReady || isCorrected) && { order, text: `The radiology report of ${order.patient.name} ${isReady ? 'is ready' : 'was corrected'}` };
   });
-  if (news) await notify(user, { to: [news.order.orderedById], text: news.text, ...placeOf(news.order, 'IMAGING') });
+  if (news) await tellAnswer(user, news.order, 'IMAGING', { text: news.text });
   return getImagingOrder(user, orderId);
 }
 
@@ -60,11 +56,13 @@ export function takePictures(user, orderId, studyId, body) {
  * needs the `version` being replaced and a reason, and the earlier one stays. The
  * same words sent twice change nothing.
  */
-export function writeReport(user, orderId, studyId, body) {
+export async function writeReport(user, orderId, studyId, body) {
+  const reader = body.readById ? (await findWorkDoctors(user.hospitalId, [body.readById], { evenLeft: true }))[0] : null;
   const report = {
     findings: readText(body, 'findings', 'What the pictures show', { maxLength: MAX_REPORT, required: true }),
     impression: readText(body, 'impression', 'The conclusion', { maxLength: MAX_REPORT, required: true }),
-    readBy: readText(body, 'readBy', 'Read by', { maxLength: 160 }),
+    readBy: reader?.name.slice(0, 160) ?? readText(body, 'readBy', 'Read by', { maxLength: 160 }),
+    readById: reader?.id ?? null,
   };
   const reason = readText(body, 'reason', 'Reason', { maxLength: 255 });
   return changeStudy(user, orderId, studyId, async (tx, study) => {

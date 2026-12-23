@@ -2,10 +2,12 @@ import { BedUrgency } from '@prisma/client';
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { paginate } from '../../utils/pagination.js';
-import { readChoice, readId, readText, readWholeNumber } from '../../utils/readBody.js';
+import { readChoice, readId, readText, readWholeNumber, saidAnyway } from '../../utils/readBody.js';
 import { admissionsFor, countAdmissions, findAdmission, isListed, LISTS, openAdmission, readAdmissionRows } from './admissionView.service.js';
 import { getBill, issueBill, oncePerPayment, prepareBill, startBill } from './bill.service.js';
 import { lockDeposit, payIn, readPaidIn } from './deposit.service.js';
+import { endBloodOf, pointOutBlood, tellBloodEnded } from './bloodRequest.service.js';
+import { bedLeft, openBedTask, tellCleaners } from './cleaning.service.js';
 import { findDoctor } from './doctor.service.js';
 import { openSteps } from './leaving.service.js';
 import { notify } from './notice.service.js';
@@ -14,7 +16,8 @@ import { assertAlive } from './patientBooking.service.js';
 import { listServices } from './priceList.service.js';
 import { accountLines, accountSelect, addCharges, assertAccountOpen, assertAdmitted, cancelCharges, lockStay } from './stayAccount.service.js';
 import { homeDay } from './stayPlan.service.js';
-import { endSurgeriesOf } from './surgery.service.js';
+import { endSurgeriesOf, tellCancelled } from './surgery.service.js';
+import { readWorkDoctors } from './workDoctor.service.js';
 
 /**
  * Hospital stays from the front desk: a bed, moving, the account, and the final
@@ -64,8 +67,11 @@ export async function requestAdmission(user, { patientId, appointmentId }, body)
   await notify(user, { roles: ['RECEPTIONIST'], text: `${user.name} asks for a bed for ${patient.name}${urgency === 'EMERGENCY' ? ', at once' : ''}`, page: 'ADMISSIONS', isUrgent: urgency !== 'ROUTINE' });
 }
 
-/** Put a locked stay in a bed. Of two desks giving out the same bed, the second is told. */
-async function giveBed(tx, user, admissionId, bedId, startedAt) {
+/**
+ * Put a locked stay in a bed. Of two desks giving out the same bed, the second is told.
+ * One that is not clean yet is given only to somebody who says so (`anyway`).
+ */
+async function giveBed(tx, user, admissionId, bedId, startedAt, body) {
   await tx.$queryRaw`SELECT id FROM beds WHERE id = ${bedId} FOR NO KEY UPDATE`;
   const bed = await tx.bed.findFirst({
     where: { id: bedId, isActive: true, ward: { hospitalId: user.hospitalId, isActive: true } },
@@ -73,6 +79,10 @@ async function giveBed(tx, user, admissionId, bedId, startedAt) {
   });
   if (!bed) throw ApiError.conflict('This bed is not in use any more. Choose another.', { code: 'BED_GONE' });
   if (bed.stays.length) throw ApiError.conflict(`Bed ${bed.name} in ${bed.ward.name} has just been taken. Choose another.`, { code: 'BED_TAKEN' });
+  const cleaning = await openBedTask(tx, bedId);
+  if (cleaning && !saidAnyway(body, 'BED_NOT_CLEAN')) {
+    throw ApiError.conflict(`Bed ${bed.name} in ${bed.ward.name} ${cleaning.status === 'DOING' ? 'is still being cleaned' : 'has not been cleaned yet'}.`, { code: 'BED_NOT_CLEAN' });
+  }
   await tx.bedStay.create({
     data: { admissionId, bedId, wardName: bed.ward.name, bedName: bed.name, dailyPrice: bed.ward.dailyPrice, startedAt, createdById: user.id },
   });
@@ -108,7 +118,7 @@ export async function admitPatient(user, id, body) {
       ({ id } = await tx.admission.create({ data: columns, select: { id: true } }));
     }
     const admittedAt = new Date();
-    await giveBed(tx, user, id, bedId, admittedAt);
+    await giveBed(tx, user, id, bedId, admittedAt, body);
     const { lastAdmissionNo } = await tx.hospital.update({
       where: { id: user.hospitalId },
       data: { lastAdmissionNo: { increment: 1 } },
@@ -125,38 +135,71 @@ export async function admitPatient(user, id, body) {
 /** To another bed. From today on it costs what that bed costs. */
 export async function movePatient(user, id, body) {
   const bedId = readId(body.bedId, 'Choose a bed');
-  await prisma.$transaction(async (tx) => {
+  const left = await prisma.$transaction(async (tx) => {
     assertAdmitted(await lockStay(tx, user, id));
     const now = new Date();
     const current = await tx.bedStay.findFirst({ where: { admissionId: id, endedAt: null }, select: { id: true, bedId: true } });
     if (current.bedId === bedId) throw ApiError.badRequest('The patient is already in this bed');
     await tx.bedStay.update({ where: { id: current.id }, data: { endedAt: now } });
-    await giveBed(tx, user, id, bedId, now);
+    await giveBed(tx, user, id, bedId, now, body);
+    return bedLeft(tx, user, current.bedId);
   });
+  await tellCleaners(user, left);
   return openAdmission(user, id);
+}
+
+/** Still in the emergency department without the bed they waited for: only the doctor can say what happens now. */
+async function tellEmergency(user, id, cancelReason) {
+  const visit = await prisma.emergencyVisit.findFirst({ where: { hospitalId: user.hospitalId, admissionId: id, outcome: 'ADMITTED' }, select: { id: true, patient: { select: { name: true } }, admission: { select: { doctorId: true } } } });
+  if (!visit) return;
+  const text = `The bed for ${visit.patient.name} in the emergency department was cancelled${cancelReason ? `: ${cancelReason}` : ''}. Say how it ended.`;
+  await notify(user, { to: [visit.admission.doctorId], text, page: 'EMERGENCY', targetId: visit.id, isUrgent: true });
 }
 
 /** A request that isn't needed any more, or someone admitted by mistake, as long as nothing has been done for them. */
 export async function cancelAdmission(user, id, body) {
   const cancelReason = readText(body, 'reason', 'Reason', { maxLength: 255 });
-  await prisma.$transaction(async (tx) => {
-    const { status } = await lockStay(tx, user, id);
-    if (status !== 'REQUESTED') assertAdmitted({ status });
-    const used = await Promise.all([
-      tx.admissionCharge.count({ where: { admissionId: id, cancelledAt: null } }),
-      tx.consultation.count({ where: { admissionId: id } }),
-      tx.vitalSigns.count({ where: { admissionId: id } }),
-      tx.surgery.count({ where: { admissionId: id, inRoomAt: { not: null } } }),
-    ]);
-    if (used.some(Boolean)) {
-      throw ApiError.conflict('This patient has already been treated. Discharge them with a final bill instead.', { code: 'HAS_RECORDS' });
-    }
-    await endSurgeriesOf(tx, user, id);
-    await tx.bedStay.updateMany({ where: { admissionId: id, endedAt: null }, data: { endedAt: new Date() } });
-    await tx.patientNurse.updateMany({ where: { admissionId: id, endedAt: null }, data: { endedAt: new Date() } });
-    await tx.admission.update({ where: { id }, data: { status: 'CANCELLED', cancelReason } });
+  const { patientId } = await findAdmission(user, id);
+  const surgeries = await prisma.$transaction(async (tx) => {
+    await lockDeposit(tx, patientId); // the patient first, as whoever asks for blood or writes down a birth does
+    return cancelLocked(tx, user, await lockStay(tx, user, id), cancelReason);
   });
+  await tellCancelled(user, surgeries);
+  await tellEmergency(user, id, cancelReason);
+  await pointOutBlood(user, patientId);
   return openAdmission(user, id);
+}
+
+/** Cancel a stay from lockStay(), and answer with the operations that were planned, for tellCancelled(). */
+export async function cancelLocked(tx, user, { id, status }, cancelReason) {
+  if (status !== 'REQUESTED') assertAdmitted({ status });
+  const { patientId, admittedAt } = await tx.admission.findUnique({ where: { id }, select: { patientId: true, admittedAt: true } });
+  const since = { gte: admittedAt ?? new Date() }; // births and blood are not always tied to a stay: what came after the bed belongs to this one
+  const born = { cancelledAt: null, pregnancy: { patientId }, createdAt: since };
+  const used = await Promise.all([
+    tx.admissionCharge.count({ where: { admissionId: id, cancelledAt: null } }),
+    tx.consultation.count({ where: { admissionId: id } }),
+    tx.vitalSigns.count({ where: { admissionId: id } }),
+    tx.surgery.count({ where: { admissionId: id, inRoomAt: { not: null } } }),
+    tx.wardMedicine.count({ where: { admissionId: id, cancelledAt: null } }),
+    tx.fluidEntry.count({ where: { admissionId: id, cancelledAt: null } }),
+    tx.nursingNote.count({ where: { admissionId: id } }),
+    tx.carePlan.count({ where: { admissionId: id } }),
+    tx.mealServing.count({ where: { admissionId: id, isTaken: true, cancelledAt: null } }), // free ones are no charge
+    tx.birth.count({ where: born }),
+    tx.labourReading.count({ where: born }),
+    tx.pregnancyCheck.count({ where: born }),
+    tx.bloodRequest.count({ where: { admissionId: id, OR: [{ status: { not: 'CANCELLED' } }, { matches: { some: { issuedAt: { not: null } } } }] } }),
+    tx.transfusion.count({ where: { patientId, startedAt: since } }), // asked for before the stay
+  ]);
+  if (used.some(Boolean)) {
+    throw ApiError.conflict('This patient has already been treated. Discharge them with a final bill instead.', { code: 'HAS_RECORDS' });
+  }
+  const ended = await endSurgeriesOf(tx, user, id);
+  await tx.bedStay.updateMany({ where: { admissionId: id, endedAt: null }, data: { endedAt: new Date() } });
+  await tx.patientNurse.updateMany({ where: { admissionId: id, endedAt: null }, data: { endedAt: new Date() } });
+  await tx.admission.update({ where: { id }, data: { status: 'CANCELLED', cancelReason } });
+  return ended;
 }
 
 // -----------------------------------------------------------------------------
@@ -171,11 +214,12 @@ export async function chargeService(user, id, body) {
   const serviceId = readId(body.serviceId, 'Choose a service');
   const service = (await listServices(user.hospitalId, { activeOnly: true })).find((item) => item.id === serviceId);
   if (!service) throw ApiError.badRequest('This service is no longer on the price list');
+  const [carriedOutById] = await readWorkDoctors(user.hospitalId, [body.carriedOutById]);
 
   await prisma.$transaction(async (tx) => {
     assertAccountOpen(await lockStay(tx, user, id));
     if (await tx.admissionCharge.count({ where: { admissionId: id, requestKey } })) return; // sent twice
-    await addCharges(tx, user, id, [{ kind: 'SERVICE', serviceId, description: service.name, quantity, unitPrice: service.price }], { requestKey });
+    await addCharges(tx, user, id, [{ kind: 'SERVICE', serviceId, description: service.name, quantity, unitPrice: service.price, carriedOutById }], { requestKey });
   });
   return openAdmission(user, id);
 }
@@ -198,9 +242,12 @@ export async function cancelService(user, id, chargeId, body) {
  * summary. If a final bill was refunded because it was wrong, this makes the new one.
  */
 export async function dischargePatient(user, id, payment) {
+  let left = null;
+  let blood = null;
   const bill = await oncePerPayment(user, payment, {
     repeated: (earlier) => earlier,
     write: async () => {
+      let surgeries = [];
       const readLines = async (db, until) => accountLines(await db.admission.findUnique({ where: { id }, select: accountSelect }), until);
       const admission = await findAdmission(user, id, { status: true, paidBillId: true, readyAt: true, patientId: true });
       assertPayable(admission);
@@ -209,6 +256,7 @@ export async function dischargePatient(user, id, payment) {
 
       const billId = await prisma.$transaction(async (tx) => {
         await startBill(tx, prepared);
+        await tx.$queryRaw`SELECT id FROM patients WHERE id = ${admission.patientId} FOR NO KEY UPDATE`; // before the stay: blood is asked for in this order
         const stay = await lockStay(tx, user, id);
         assertPayable(stay);
         const now = new Date(); // after the lock: the patient may have been moved a moment ago
@@ -217,8 +265,11 @@ export async function dischargePatient(user, id, payment) {
           throw ApiError.conflict('Something was just added to or taken off this account. Check the new total.', { code: 'TOTAL_CHANGED' });
         }
         if (stay.status === 'ADMITTED') {
-          await endSurgeriesOf(tx, user, id);
+          surgeries = await endSurgeriesOf(tx, user, id);
+          blood = await endBloodOf(tx, user, admission.patientId, 'has left the hospital');
+          const current = await tx.bedStay.findFirst({ where: { admissionId: id, endedAt: null }, select: { bedId: true } });
           await tx.bedStay.updateMany({ where: { admissionId: id, endedAt: null }, data: { endedAt: now } });
+          if (current) left = await bedLeft(tx, user, current.bedId);
           await tx.patientNurse.updateMany({ where: { admissionId: id, endedAt: null }, data: { endedAt: now } });
           await tx.admission.update({ where: { id }, data: { status: 'DISCHARGED', dischargedAt: now, dischargedById: user.id, openAtLeaving: await openSteps(tx, id) } });
         }
@@ -226,9 +277,12 @@ export async function dischargePatient(user, id, payment) {
         await tx.admission.update({ where: { id }, data: { paidBillId: newId } });
         return newId;
       });
+      await tellCancelled(user, surgeries);
+      if (blood) await tellBloodEnded(user, blood);
       return { id: billId };
     },
   });
+  await tellCleaners(user, left);
   return { bill: await getBill(user, bill.id), admission: await openAdmission(user, id) };
 }
 

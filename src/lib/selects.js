@@ -85,6 +85,8 @@ export const doctorSelect = {
       room: true,
       slotMinutes: true,
       consultationFee: true,
+      followUpDays: true,
+      followUpFee: true,
       department: { select: { id: true, name: true } },
       hours: {
         select: { weekday: true, startMinute: true, endMinute: true },
@@ -103,8 +105,10 @@ export const patientSelect = {
   dateOfBirth: true,
   address: true,
   bloodGroup: true,
+  oldNumber: true,
   diedAt: true,
   photoAt: true,
+  isUnknown: true,
   createdAt: true,
 };
 
@@ -125,15 +129,18 @@ export const appointmentSelect = {
   checkedInAt: true,
   calledAt: true,
   patient: { select: { id: true, patientNo: true, name: true, gender: true, phone: true, dateOfBirth: true, diedAt: true, photoAt: true } },
-  doctor: { select: { id: true, name: true, doctorProfile: { select: { specialty: true, room: true, consultationFee: true } } } },
+  doctor: { select: { id: true, name: true, doctorProfile: { select: { specialty: true, room: true, consultationFee: true, followUpDays: true, followUpFee: true } } } },
   department: { select: { id: true, name: true } },
-  paidBill: { select: { id: true, billNo: true, total: true } },
+  // What was paid for the visit itself: the doctor's fee may be another by now.
+  paidBill: { select: { id: true, billNo: true, total: true, lines: { where: { kind: 'CONSULTATION' }, select: { unitPrice: true } } } },
+  follows: { select: { id: true, startsAt: true } },
   // Only how far the visit is and when to come back, never what was written.
   consultation: { select: { finishedAt: true, followUpOn: true } },
   labOrders: { select: { status: true } },
   imagingOrders: { select: { status: true } },
   // To tell the patient what they will pay, tax included.
   hospital: { select: { taxRules: { where: { isActive: true }, select: { name: true, ratePercent: true, appliesTo: true } } } },
+  emergencyVisit: { select: { id: true, fee: true } },
 };
 
 export const vitalsSelect = {
@@ -152,8 +159,15 @@ export const vitalsSelect = {
   recordedBy: { select: { name: true } },
 };
 
-/** Readings that count: not those put right since. A correction has the time of the first, so sort by `createdAt`. */
-export const readingsThatCount = { correction: null };
+/**
+ * Readings that count: not those put right since, nor those of a pregnancy check-up that
+ * was crossed out. The check-up points to what was first written, so its corrections are
+ * looked back from. A correction has the time of the first, so sort by `createdAt`.
+ */
+const ofCrossedOut = { pregnancyCheck: { cancelledAt: { not: null } } };
+const CORRECTIONS = 5; // of the same readings, one after another
+const lookingBack = Array.from({ length: CORRECTIONS + 1 }, (_, steps) => Array.from({ length: steps }).reduce((where) => ({ corrects: where }), ofCrossedOut));
+export const readingsThatCount = { correction: null, NOT: { OR: lookingBack } };
 export const latestReadingFirst = [{ createdAt: 'desc' }, { id: 'desc' }];
 
 /** What the doctor wrote about a visit, for toConsultation() (services/hospital/consultation.service.js). */
@@ -182,6 +196,15 @@ export const consultationSelect = {
 };
 
 /** A bill as its receipt shows it, for toBill() (services/hospital/bill.service.js). */
+const doctorName = { select: { id: true, name: true } };
+
+/** Who carried a service out, on a line of a bill or a charge, with every correction, the latest first. Read it with toWorkDoctor(). */
+export const workDoctorSelect = {
+  surgeryId: true,
+  carriedOutBy: doctorName,
+  doctorChanges: { select: { doctor: doctorName, reason: true, createdAt: true, createdBy: { select: { name: true } } }, orderBy: { id: 'desc' } },
+};
+
 export const billSelect = {
   id: true,
   billNo: true,
@@ -202,9 +225,10 @@ export const billSelect = {
   dispense: { select: { id: true } },
   labOrder: { select: { id: true, orderedBy: { select: { role: true } } } },
   imagingOrder: { select: { id: true, orderedBy: { select: { role: true } } } },
+  packageSale: { select: { id: true, name: true, note: true } },
   createdBy: { select: { name: true } },
   lines: {
-    select: { id: true, kind: true, description: true, quantity: true, unitPrice: true, amount: true, taxIncluded: true },
+    select: { id: true, kind: true, description: true, quantity: true, unitPrice: true, amount: true, taxIncluded: true, ...workDoctorSelect },
     orderBy: { id: 'asc' },
   },
   refund: { select: { amount: true, toDeposit: true, method: true, reason: true, createdAt: true, createdBy: { select: { name: true } } } },

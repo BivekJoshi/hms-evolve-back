@@ -316,3 +316,17 @@ test('a death cancels what was still to come, and a mistake can be taken back', 
     assert.equal(await prisma.appointment.count({ where: { patientId: other.patient.id, status: 'BOOKED' } }), 0);
   }
 });
+
+test('two people writing down the same thing at once write it once', async () => {
+  const { path } = await seen();
+  const today = localDay();
+  for (const [what, body] of [
+    ['allergies', { substance: 'Penicillin' }],
+    ['problems', { name: 'Diabetes' }],
+    ['vaccinations', { vaccine: 'Tetanus', givenOn: today, givenHere: true }],
+    ['wounds', { kind: 'PRESSURE', place: 'Left heel' }],
+  ]) {
+    const answers = await Promise.all([1, 2, 3].map(() => doctor.me.post(`${path}/${what}`, body)));
+    assert.deepEqual(answers.map((answer) => answer.status).sort(), [201, 409, 409], what);
+  }
+});

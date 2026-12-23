@@ -10,6 +10,7 @@ for (const name of ['staffId', 'leaveTypeId', 'leaveId', 'shiftId', 'attendanceI
 
 // A person's own work, whatever their role
 router.get('/me', hr.getMine);
+router.get('/me/share', hr.getMyShare);
 router.get('/me/clock', hr.getClock);
 router.post('/me/clock', hr.pressClock);
 router.post('/me/break', hr.pressBreak);
@@ -28,6 +29,7 @@ router.get('/running-out', manage, hr.getRunningOut);
 router.get('/people/:staffId', manage, hr.getPerson);
 router.put('/people/:staffId/job', manage, hr.saveJob);
 router.post('/people/:staffId/salaries', manage, hr.addSalary);
+router.post('/people/:staffId/share-terms', manage, hr.addShareTerms);
 router.put('/people/:staffId/allowance', manage, hr.putAllowance);
 router.post('/people/:staffId/papers', manage, receiveDocument, hr.postPaper);
 router.get('/people/:staffId/papers/:staffPaperId', manage, hr.getPaper);
@@ -47,6 +49,7 @@ router.post('/roster', manage, hr.addShifts);
 router.post('/roster/copy', manage, hr.copyWeek);
 router.delete('/roster/:shiftId', manage, hr.removeShift);
 router.get('/attendance', manage, hr.getAttendance);
+router.get('/attendance/sheet', manage, hr.getAttendanceSheet);
 router.post('/attendance', manage, hr.addAttendance);
 router.post('/attendance/:attendanceId/correct', manage, hr.correctAttendance);
 
@@ -65,5 +68,10 @@ router.post('/payroll/:payrollId/finish', pay, hr.finishPayroll);
 router.post('/payroll/:payrollId/cancel', pay, hr.cancelPayroll);
 router.post('/payroll/:payrollId/payments', pay, hr.paySalaries);
 router.post('/payroll/:payrollId/payments/:salaryPaymentId/cancel', pay, hr.cancelPayment);
+
+// The doctors' share of the fees, paid with the payroll
+router.get('/shares', pay, hr.getShares);
+router.get('/shares/file', pay, hr.getSharesFile);
+router.get('/people/:staffId/share', pay, hr.getShareOf);
 
 export default router;

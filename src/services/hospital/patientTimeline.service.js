@@ -4,6 +4,8 @@ import { readingsThatCount, vitalsSelect } from '../../lib/selects.js';
 import { atMinute, betweenDays, fromDateColumn, isDay, localDay, toDateColumn } from '../../utils/localTime.js';
 import { staysOf } from './admissionView.service.js';
 import { visibleTo } from './appointment.service.js';
+import { emergenciesOf } from './emergencyAccess.service.js';
+import { isReal } from './maternityView.service.js';
 import { findRecord, papersOf, worksWith } from './patientAccess.service.js';
 import { toVitals } from './visit.service.js';
 
@@ -26,13 +28,40 @@ const medical = ({ isMedical }) => isMedical;
 const doctors = ({ isDoctor }) => isDoctor;
 const may = (permission) => ({ allowed }) => allowed.includes(permission);
 
-/** `read(scope)` gives rows of `table` by time (`at`), and `show(row)` the entry. */
+/** Whoever has the record reads that they were there. The visit itself opens only for those it is open to. */
+const emergencyPage = (id, { emergencies }) => (emergencies.has(id) ? { page: 'EMERGENCY', id } : null);
+
+/** `read(scope)` gives rows of `table` by time (`at`), and `show(row, scope)` the entry. */
 const SOURCES = [
   {
     kind: 'VISIT', for: everyone, table: 'appointment', at: 'startsAt',
     where: ({ user, patientId }) => ({ AND: [visibleTo(user), { patientId, OR: [{ startsAt: { lte: new Date() } }, { status: 'CANCELLED' }] }] }),
     select: { status: true, reason: true, cancelReason: true, isWalkIn: true, doctor: name },
     show: ({ id, status, reason, cancelReason, doctor }) => ({ code: status, detail: cancelReason ?? reason, by: doctor.name, target: { page: 'VISIT', id } }),
+  },
+  {
+    kind: 'EMERGENCY', for: everyone, table: 'emergencyVisit', at: 'arrivedAt',
+    select: { cameBy: true, complaint: true, createdBy: name, triages: { select: { priority: true, note: true }, orderBy: { id: 'asc' } } },
+    show: ({ id, cameBy, complaint, createdBy, triages }, scope) => ({
+      code: cameBy, title: complaint, by: createdBy.name, target: emergencyPage(id, scope),
+      detail: (scope.isMedical && triages.map(({ priority, note }) => `Priority ${priority}${note ? `: ${note}` : ''}`).join('\n')) || null,
+    }),
+  },
+  {
+    kind: 'EMERGENCY_END', for: everyone, table: 'emergencyEnd', at: 'createdAt',
+    where: ({ ofPatient }) => ({ undoneAt: null, visit: ofPatient }),
+    select: { outcome: true, note: true, visitId: true, endedBy: name },
+    show: ({ outcome, note, visitId, endedBy }, scope) => ({ code: outcome, detail: scope.isMedical ? note : null, by: endedBy.name, target: emergencyPage(visitId, scope) }),
+  },
+  {
+    // A join writes a second row when somebody was saving at that moment.
+    kind: 'JOINED', for: everyone, table: 'patientJoin', at: 'createdAt', distinct: ['fromPatientId'],
+    where: ({ user, patientId }) => ({ hospitalId: user.hospitalId, toPatientId: patientId }),
+    select: { reason: true, moved: true, fromPatient: { select: { patientNo: true, name: true } }, createdBy: name },
+    show: ({ reason, moved: { other = {} }, fromPatient, createdBy }) => ({
+      title: `Patient ${fromPatient.patientNo}, ${fromPatient.name}`, by: createdBy.name,
+      detail: [reason, ...['phone', 'address'].filter((field) => other[field]).map((field) => `The ${field} written there: ${other[field]}`)].join('\n'),
+    }),
   },
   {
     kind: 'CONSULTATION', for: doctors, table: 'consultation', at: 'finishedAt',
@@ -138,6 +167,11 @@ const SOURCES = [
     show: ({ vaccine, doseNo, note, addedBy }) => ({ title: doseNo ? `${vaccine}, dose ${doseNo}` : vaccine, detail: note, by: addedBy.name }),
   },
   {
+    kind: 'BLOOD', for: medical, table: 'transfusion', at: 'startedAt',
+    select: { unit: { select: { unitNo: true, component: true, bloodGroup: true } }, reaction: { select: { signs: true } }, startedBy: name },
+    show: ({ unit, reaction, startedBy }) => ({ code: reaction ? 'REACTION' : unit.component, title: `Unit ${unit.unitNo}, ${unit.bloodGroup}`, detail: reaction?.signs ?? null, by: startedBy.name }),
+  },
+  {
     kind: 'WOUND', for: medical, table: 'woundCheck', at: 'createdAt',
     where: ({ ofPatient }) => ({ wound: { ...ofPatient, OR: [{ closedAs: null }, { closedAs: 'HEALED' }] } }),
     select: { looks: true, dressing: true, wound: { select: { kind: true, place: true } }, checkedBy: name },
@@ -163,6 +197,48 @@ const SOURCES = [
     kind: 'CARE_PLAN', for: medical, table: 'carePlan', at: 'endedAt',
     select: { problem: true, outcome: true, endedBy: name },
     show: ({ problem, outcome, endedBy }) => ({ code: 'ENDED', title: problem, detail: outcome, by: endedBy.name }),
+  },
+  {
+    kind: 'MATERNITY', for: medical, table: 'pregnancy', at: 'createdAt',
+    where: ({ ofPatient }) => ({ ...ofPatient, ...isReal }),
+    select: { startedBy: name },
+    show: ({ startedBy }) => ({ code: 'STARTED', by: startedBy.name }),
+  },
+  {
+    kind: 'MATERNITY', for: medical, table: 'pregnancyCheck', at: 'createdAt',
+    where: ({ ofPatient }) => ({ cancelledAt: null, pregnancy: { ...ofPatient, ...isReal } }),
+    select: { note: true, checkedBy: name },
+    show: ({ note, checkedBy }) => ({ code: 'CHECK', detail: note, by: checkedBy.name }),
+  },
+  {
+    kind: 'MATERNITY', for: medical, table: 'labourReading', at: 'takenAt',
+    where: ({ ofPatient }) => ({ cancelledAt: null, pregnancy: { ...ofPatient, ...isReal } }),
+    select: { dilatation: true, note: true, recordedBy: name },
+    show: ({ dilatation, note, recordedBy }) => ({ code: 'LABOUR', title: dilatation === null ? null : `${dilatation} cm open`, detail: note, by: recordedBy.name }),
+  },
+  {
+    kind: 'MATERNITY', for: medical, table: 'birth', at: 'bornAt',
+    where: ({ ofPatient }) => ({ cancelledAt: null, pregnancy: ofPatient }),
+    select: { deliveredBy: true, complications: true, _count: { select: { babies: true } } },
+    show: ({ deliveredBy, complications, _count: { babies } }) => ({ code: 'BIRTH', title: babies > 1 ? `${babies} babies` : null, detail: complications, by: deliveredBy }),
+  },
+  {
+    kind: 'MATERNITY', for: medical, table: 'pregnancyEnding', at: 'day', isDay: true,
+    where: ({ ofPatient }) => ({ cancelledAt: null, endedAs: { not: 'MISTAKE' }, pregnancy: ofPatient }),
+    select: { endedAs: true, note: true, endedBy: name },
+    show: ({ endedAs, note, endedBy }) => ({ code: `ENDED_${endedAs}`, detail: note, by: endedBy.name }),
+  },
+  {
+    kind: 'MATERNITY', for: medical, table: 'baby', at: 'bornAt',
+    where: ({ ofPatient }) => ({ ...ofPatient, birth: { cancelledAt: null } }),
+    select: { condition: true, birth: { select: { deliveredBy: true } } },
+    show: ({ condition, birth }) => ({ code: 'BORN', detail: condition, by: birth.deliveredBy }),
+  },
+  {
+    kind: 'CERTIFICATE', for: everyone, table: 'certificate', at: 'createdAt',
+    where: ({ ofPatient, isDoctor }) => ({ ...ofPatient, cancelledAt: null, ...(isDoctor ? {} : { othersMayPrint: true }) }),
+    select: { kind: true, title: true, issuedBy: name },
+    show: ({ kind, title, issuedBy }) => ({ code: kind, title, by: issuedBy.name }),
   },
   {
     kind: 'REFERRAL', for: doctors, table: 'referral', at: 'createdAt',
@@ -195,13 +271,14 @@ const SOURCES = [
 ];
 
 /** The latest rows of one source in `days`, as entries, and whether there are more. */
-async function readSource({ kind, table, at, isDay: hasNoTime, where = ({ ofPatient }) => ofPatient, select, show }, scope) {
+async function readSource({ kind, table, at, isDay: hasNoTime, distinct, where = ({ ofPatient }) => ofPatient, select, show }, scope) {
   const { from, to } = scope.days;
   const range = hasNoTime ? { gte: toDateColumn(from), lte: toDateColumn(to) } : betweenDays(from, to);
   const rows = await prisma[table].findMany({
     where: { AND: [where(scope), { [at]: range }] },
     select: { ...select, id: true, [at]: true },
     orderBy: [{ [at]: 'desc' }, { id: 'desc' }],
+    ...(distinct && { distinct }),
     take: PER_SOURCE + 1,
   });
   return {
@@ -213,7 +290,7 @@ async function readSource({ kind, table, at, isDay: hasNoTime, where = ({ ofPati
       at: hasNoTime ? atMinute(fromDateColumn(row[at]), 0) : row[at],
       hasNoTime: Boolean(hasNoTime),
       code: null, title: null, detail: null, by: null, target: null,
-      ...show(row),
+      ...show(row, scope),
     })),
   };
 }
@@ -222,7 +299,9 @@ async function readSource({ kind, table, at, isDay: hasNoTime, where = ({ ofPati
 export async function readTimeline(user, patientId, query) {
   await findRecord(user, patientId);
   const { hospitalId } = user;
+  const emergencies = await prisma.emergencyVisit.findMany({ where: { AND: [emergenciesOf(user), { patientId }] }, select: { id: true } });
   const scope = {
+    emergencies: new Set(emergencies.map(({ id }) => id)),
     user,
     patientId,
     ...worksWith(user),

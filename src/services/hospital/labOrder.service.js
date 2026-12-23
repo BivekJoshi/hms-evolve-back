@@ -5,13 +5,16 @@ import { ApiError } from '../../utils/ApiError.js';
 import { calculateBill } from '../../utils/billMath.js';
 import { rangeFor } from '../../utils/labRange.js';
 import { fromDateColumn } from '../../utils/localTime.js';
+import { beforeSelect, orderedBefore, sayBefore } from '../../utils/orderedBefore.js';
 import { paginate } from '../../utils/pagination.js';
-import { isId, readId, readText } from '../../utils/readBody.js';
+import { isId, readId, readText, saidAnyway } from '../../utils/readBody.js';
+import { tellOfUndone } from './appointment.service.js';
 import { getBill, issueBill, oncePerPayment, prepareBill, startBill } from './bill.service.js';
 import { controlProblems } from './labControl.service.js';
 import { partSelect } from './labTest.service.js';
 import { letterheadSelect, toLetterhead } from './letterhead.service.js';
 import { getPatient, searchPatients } from './patient.service.js';
+import { assertAlive } from './patientBooking.service.js';
 import { outsideLabs, sendOutSelect, toSendOut } from './sendOut.service.js';
 import { addCharges, assertAccountOpen, assertAdmitted, cancelCharges, currentStaySelect, lockStay, whereNow } from './stayAccount.service.js';
 
@@ -27,8 +30,9 @@ import { addCharges, assertAccountOpen, assertAdmitted, cancelCharges, currentSt
  *             admin, for what a doctor ordered
  */
 
-const MAX_TESTS = 30;
+export const MAX_TESTS = 30;
 const OPEN = ['UNPAID', 'WAITING', 'SAMPLED'];
+const STANDS = { UNPAID: 'not paid yet', WAITING: 'waiting for the sample', SAMPLED: 'waiting for the results' };
 
 export const orderSelect = {
   id: true,
@@ -43,7 +47,9 @@ export const orderSelect = {
   orderedById: true,
   patient: { select: { id: true, patientNo: true, name: true, gender: true, phone: true, dateOfBirth: true, admissions: currentStaySelect } },
   orderedBy: { select: { name: true, role: true } },
+  payLater: true,
   paidBill: { select: { id: true, billNo: true, total: true } },
+  laterBill: { select: { id: true, billNo: true, total: true } },
   hospital: { select: { ...letterheadSelect, taxRules: { where: { isActive: true }, select: { name: true, ratePercent: true, appliesTo: true } } } },
   samples: {
     select: {
@@ -86,7 +92,12 @@ export const orderSelect = {
   },
 };
 
-const linesOf = (tests) => tests.map((test) => ({ kind: 'LAB', description: test.name, quantity: 1, unitPrice: Number(test.price) }));
+/** Ordered in an emergency, and not paid or on a stay's account yet: it is done all the same. */
+export const owedNow = { payLater: true, paidBillId: null, laterBillId: null, admissionId: null, status: { not: 'CANCELLED' } };
+const isOwed = ({ payLater, paidBill, paidBillId, laterBillId, admissionId, status }) => payLater && !paidBill && !paidBillId && !laterBillId && !admissionId && status !== 'CANCELLED';
+const isPayable = (order) => order.status === 'UNPAID' || isOwed(order);
+
+export const linesOf = (tests) => tests.map((test) => ({ kind: 'LAB', description: test.name, quantity: 1, unitPrice: Number(test.price) }));
 
 const toReport = ({ enteredBy, results, critical, ...report }) => ({
   ...report,
@@ -96,8 +107,9 @@ const toReport = ({ enteredBy, results, critical, ...report }) => ({
 });
 
 /** An order as far as `view` allows; see the top of this file. */
-export function toOrder({ hospital, orderedBy, paidBill, tests, samples, sendOuts, note, patient: { admissions, ...patient }, orderedById, ...order }, view) {
+export function toOrder({ hospital, orderedBy, paidBill: ownBill, laterBill, tests, samples, sendOuts, note, patient: { admissions, ...patient }, orderedById, ...order }, view) {
   const person = { ...patient, dateOfBirth: fromDateColumn(patient.dateOfBirth) };
+  const paidBill = ownBill ?? laterBill;
   const base = {
     ...order,
     patient: person,
@@ -106,7 +118,8 @@ export function toOrder({ hospital, orderedBy, paidBill, tests, samples, sendOut
     orderedBy: orderedBy.name,
     paidBill: paidBill && { ...paidBill, total: Number(paidBill.total) },
     testCount: tests.length,
-    amountDue: order.status === 'UNPAID' ? calculateBill(linesOf(tests), hospital.taxRules).total : 0,
+    isOwed: isOwed({ ...order, paidBill }),
+    amountDue: isPayable({ ...order, paidBill }) ? calculateBill(linesOf(tests), hospital.taxRules).total : 0,
   };
   if (view === 'amounts') return { ...base, tests: tests.map(({ id, price }) => ({ id, name: 'Lab test', price: Number(price) })) };
   if (view === 'names') return { ...base, note, tests: tests.map(({ id, name, sample, price }) => ({ id, name, sample, price: Number(price) })) };
@@ -161,7 +174,8 @@ export async function getLabOrder(user, id) {
 
 /**
  * Orders by status and patient or sample number. Open ones: urgent first, then
- * whoever has waited longest. Finished ones: latest first.
+ * whoever has waited longest. Finished ones: latest first, and unpaid ones as
+ * well: some are never paid, and would stand before today's patients for ever.
  */
 export async function listLabOrders(user, query) {
   const status = Object.hasOwn(LabOrderStatus, query.status ?? '') ? query.status : null;
@@ -179,7 +193,7 @@ export async function listLabOrders(user, query) {
       : {}),
   };
   const shown = { ...where, ...(status ? { status } : {}) };
-  const isOpen = OPEN.includes(status);
+  const isInWork = OPEN.includes(status) && status !== 'UNPAID';
 
   const [page, groups] = await Promise.all([
     paginate(query, {
@@ -189,7 +203,7 @@ export async function listLabOrders(user, query) {
           where: shown,
           ...range,
           select: orderSelect,
-          orderBy: isOpen ? [{ isUrgent: 'desc' }, { id: 'asc' }] : [{ id: 'desc' }],
+          orderBy: isInWork ? [{ isUrgent: 'desc' }, { id: 'asc' }] : [{ id: 'desc' }],
         }),
     }),
     prisma.labOrder.groupBy({ by: ['status'], where, _count: { _all: true } }),
@@ -207,10 +221,11 @@ export async function listLabOrders(user, query) {
 // -----------------------------------------------------------------------------
 
 /**
- * Order tests for a patient. One that is already on its way for them is refused,
- * not done twice. With `admissionId` they go on that stay's account, unpaid.
+ * Check an order of tests. `write(tx)` then makes it, so that a larger transaction can
+ * include it, such as the sale of a package. `tests` are what it is made of, at today's prices,
+ * and `before(tx)` says which of them are on their way already.
  */
-export async function createLabOrder(user, { patientId, appointmentId = null, admissionId = null }, body) {
+export async function prepareLabOrder(user, { patientId, appointmentId = null, admissionId = null, isTaken = false }, body) {
   const ids = [...new Set(Array.isArray(body.testIds) ? body.testIds : [])];
   if (!ids.length || !ids.every(isId)) throw ApiError.badRequest('Choose at least one test');
   if (ids.length > MAX_TESTS) throw ApiError.badRequest(`Order at most ${MAX_TESTS} tests at once`);
@@ -220,14 +235,25 @@ export async function createLabOrder(user, { patientId, appointmentId = null, ad
   if (tests.length !== ids.length) throw ApiError.badRequest('A test is no longer offered. Choose again.');
   const isFree = tests.every((test) => Number(test.price) === 0);
 
-  const order = await prisma.$transaction(async (tx) => {
+  const before = async (tx) =>
+    sayBefore(
+      await tx.labOrderTest.findMany({
+        where: { testId: { in: ids }, order: { patientId, status: { in: OPEN } }, reports: { none: {} } },
+        select: beforeSelect,
+        orderBy: { id: 'asc' },
+      }),
+      STANDS,
+    );
+  const write = async (tx) => {
     await tx.$queryRaw`SELECT id FROM patients WHERE id = ${patientId} FOR NO KEY UPDATE`; // two clicks, or two people, take turns
+    if (!isTaken) await assertAlive(tx, patientId); // what theatre took out is still examined
     if (admissionId) assertAdmitted(await lockStay(tx, user, admissionId));
-    const pending = await tx.labOrderTest.findFirst({
-      where: { testId: { in: ids }, order: { patientId, status: { in: OPEN } }, reports: { none: {} } },
-      select: { name: true },
-    });
-    if (pending) throw ApiError.conflict(`${pending.name} is already ordered for this patient.`, { code: 'ALREADY_ORDERED' });
+    // In an emergency the work comes first and the bill after.
+    const payLater = !isFree && !admissionId && Boolean(appointmentId && (await tx.emergencyVisit.count({ where: { appointmentId } })));
+    if (!saidAnyway(body, 'ALREADY_ORDERED')) {
+      const pending = await before(tx);
+      if (pending.length) throw orderedBefore(pending);
+    }
     const created = await tx.labOrder.create({
       data: {
         hospitalId: user.hospitalId,
@@ -237,15 +263,25 @@ export async function createLabOrder(user, { patientId, appointmentId = null, ad
         orderedById: user.id,
         isUrgent: body.isUrgent === true,
         note,
-        status: isFree || admissionId ? 'WAITING' : 'UNPAID',
+        status: isFree || admissionId || payLater ? 'WAITING' : 'UNPAID',
+        payLater,
         tests: { create: tests.map(({ id, name, sample, price }) => ({ testId: id, name, sample, price })) },
       },
       select: { id: true },
     });
     if (admissionId) await addCharges(tx, user, admissionId, linesOf(tests), { labOrderId: created.id });
-    return created;
-  });
-  return order.id;
+    return created.id;
+  };
+  return { tests, before, write };
+}
+
+/**
+ * Order tests for a patient. One that is already on its way for them is asked about
+ * first (orderedBefore). With `admissionId` they go on that stay's account, unpaid.
+ */
+export async function createLabOrder(user, about, body) {
+  const { write } = await prepareLabOrder(user, about, body);
+  return prisma.$transaction(write);
 }
 
 /** The front desk's own order, for someone who came only for tests. */
@@ -261,7 +297,7 @@ export async function payLabOrder(user, id, payment) {
     write: async () => {
       const order = await prisma.labOrder.findFirst({ where: { id, hospitalId: user.hospitalId }, select: { ...orderSelect, patientId: true } });
       if (!order) throw ApiError.notFound('Lab order not found');
-      if (order.status !== 'UNPAID') throw notPayable(order);
+      if (!isPayable(order)) throw notPayable(order);
       const prepared = await prepareBill(user, {
         patientId: order.patientId,
         appointmentId: order.appointmentId,
@@ -270,10 +306,9 @@ export async function payLabOrder(user, id, payment) {
       });
       const billId = await prisma.$transaction(async (tx) => {
         await startBill(tx, prepared);
-        const [now] = await tx.$queryRaw`SELECT status FROM lab_orders WHERE id = ${id} FOR UPDATE`;
-        if (now.status !== 'UNPAID') throw notPayable(now);
+        const now = await lockForPayment(tx, id);
         const newId = await issueBill(tx, prepared);
-        await tx.labOrder.update({ where: { id }, data: { paidBillId: newId, status: 'WAITING' } });
+        await tx.labOrder.update({ where: { id }, data: { paidBillId: newId, status: now.status === 'UNPAID' ? 'WAITING' : now.status } });
         return newId;
       });
       return getBill(user, billId);
@@ -290,12 +325,19 @@ export async function putOnStay(user, id) {
   if (!stay) throw ApiError.conflict('This patient is not admitted, so the tests are paid for now.', { code: 'NOT_ADMITTED' });
   await prisma.$transaction(async (tx) => {
     assertAdmitted(await lockStay(tx, user, stay.id));
-    const [now] = await tx.$queryRaw`SELECT status FROM lab_orders WHERE id = ${id} FOR UPDATE`;
-    if (now.status !== 'UNPAID') throw notPayable(now);
-    await tx.labOrder.update({ where: { id }, data: { admissionId: stay.id, status: 'WAITING' } });
+    const now = await lockForPayment(tx, id);
+    await tx.labOrder.update({ where: { id }, data: { admissionId: stay.id, status: now.status === 'UNPAID' ? 'WAITING' : now.status } });
     await addCharges(tx, user, stay.id, linesOf(order.tests), { labOrderId: id });
   });
   return getLabOrder(user, id);
+}
+
+/** Lock it, and see that there is something to pay. */
+async function lockForPayment(tx, id) {
+  await tx.$queryRaw`SELECT id FROM lab_orders WHERE id = ${id} FOR UPDATE`;
+  const now = await tx.labOrder.findUnique({ where: { id }, select: { status: true, payLater: true, admissionId: true, paidBillId: true, laterBillId: true } });
+  if (!isPayable(now)) throw notPayable(now);
+  return now;
 }
 
 const notPayable = ({ status }) =>
@@ -306,7 +348,7 @@ export async function cancelLabOrder(user, id, body) {
   const cancelReason = readText(body, 'reason', 'Reason', { maxLength: 255 });
   const own = permissionsOf(user.role).includes('consultation:write') ? { orderedById: user.id } : {};
   const where = { id, hospitalId: user.hospitalId, ...own };
-  const found = await prisma.labOrder.findFirst({ where, select: { admissionId: true } });
+  const found = await prisma.labOrder.findFirst({ where, select: { admissionId: true, patient: { select: { name: true } }, paidBill: { select: { id: true, billNo: true } } } });
   if (!found) throw ApiError.notFound('Lab order not found');
   await prisma.$transaction(async (tx) => {
     if (found.admissionId) assertAccountOpen(await lockStay(tx, user, found.admissionId));
@@ -323,4 +365,5 @@ export async function cancelLabOrder(user, id, body) {
     await tx.labOrder.update({ where: { id }, data: { status: 'CANCELLED', cancelReason } });
     await cancelCharges(tx, user, { labOrderId: id }, cancelReason);
   });
+  if (found.paidBill) await tellOfUndone(user, found.patient.name, found.paidBill, 'laboratory tests');
 }

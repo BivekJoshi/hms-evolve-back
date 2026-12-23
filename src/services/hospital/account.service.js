@@ -2,7 +2,8 @@ import { isFollowed } from '../../config/accounts.js';
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { toPaisa, toRupees } from '../../utils/billMath.js';
-import { localDay } from '../../utils/localTime.js';
+import { toCsv } from '../../utils/csvFile.js';
+import { betweenDays, localDay, OFFSET_MINUTES } from '../../utils/localTime.js';
 import { paginate } from '../../utils/pagination.js';
 import { moveDay } from '../../utils/payMath.js';
 import { readChoice, readDay, readFlag, readText } from '../../utils/readBody.js';
@@ -87,26 +88,64 @@ export async function accountLedger(hospitalId, id, query) {
 
 const SAYS = {
   BILL: 'Bill', REFUND: 'Refund of bill', DEPOSIT: 'Deposit receipt', STOCK_GIVEN: 'Medicines given out', STOCK_ADDED: 'Stock put in by hand', STOCK_LOST: 'Stock lost or corrected',
+  STORE_GIVEN: 'Store goods given out', STORE_ADDED: 'Store goods put in by hand', STORE_LOST: 'Store goods lost or corrected',
   DELIVERY: 'Delivery', SUPPLIER_PAYMENT: 'Supplier paid or credited', SUPPLIER_PAYMENT_CANCELLED: 'Supplier payment cancelled', PAYROLL: 'Payroll', PAYROLL_CANCELLED: 'Payroll cancelled',
   SALARY: 'Salary paid, payroll', SALARY_CANCELLED: 'Salary payment cancelled, payroll', CASH_COUNT: 'Cash counted', ENTRY: 'Entry', ENTRY_CANCELLED: 'Cancelled entry',
 };
 
-/** A spreadsheet reads a cell that starts with one of these as a formula; someone else may have typed it. */
-const cell = (value) => {
-  const text = typeof value === 'string' && /^[=+\-@\t\r]/.test(value) ? `'${value}` : String(value ?? '');
-  return /[",\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+/** Rows of cells as a file for a spreadsheet. */
+export const toFile = (name, { from, to }, rows) => ({ name: `${name}-${from}-to-${to}.csv`, text: toCsv(rows) });
+
+const fitsAFile = (lines) => {
+  if (lines.length > MAX_FILE_LINES) throw ApiError.badRequest('That is too much for one file. Choose a shorter period.');
+  return lines;
 };
 
 /** The period's journal as a CSV file, for the auditor or another accounting program. */
 export async function journalFile(hospitalId, query) {
   const { from, to } = readPeriod(query);
-  const lines = await readEveryLine(hospitalId, { from, to, limit: MAX_FILE_LINES + 1 });
-  if (lines.length > MAX_FILE_LINES) throw ApiError.badRequest('That is too much for one file. Choose a shorter period.');
-  const rows = [
+  const lines = fitsAFile(await readEveryLine(hospitalId, { from, to, limit: MAX_FILE_LINES + 1 }));
+  return toFile('journal', { from, to }, [
     ['Date', 'What', 'Number', 'Details', 'Account number', 'Account', 'Debit', 'Credit'],
     ...lines.map(({ day, source, no, about, account, amount }) => [day, SAYS[source], no, about, account.code, account.name, amount > 0 ? amount.toFixed(2) : '', amount < 0 ? (-amount).toFixed(2) : '']),
-  ];
-  return { name: `journal-${from}-to-${to}.csv`, text: `﻿${rows.map((row) => row.map(cell).join(',')).join('\r\n')}\r\n` };
+  ]);
+}
+
+const PAID_BY = { CASH: 'Cash', CARD: 'Card', ONLINE: 'Online', BANK_TRANSFER: 'Bank transfer', DEPOSIT: 'Deposit' };
+const nameOfTax = ({ name, ratePercent }) => `${name} ${ratePercent}%`;
+
+/**
+ * Every bill of a period as a CSV file, with a column for each tax. A refund is a line
+ * with a minus on the day it was given, as in the income report: the columns add up to it.
+ */
+export async function billsFile(hospitalId, query) {
+  const { from, to } = readPeriod(query);
+  const { gte, lt } = betweenDays(from, to);
+  const lines = fitsAFile(await prisma.$queryRaw`
+    SELECT to_char(moved.at + make_interval(mins => ${OFFSET_MINUTES}::int), 'YYYY-MM-DD HH24:MI') AS at, moved.sign, moved.method::text AS method, moved.deposit::float AS deposit,
+           b.bill_no AS "billNo", b.subtotal::float AS subtotal, b.discount::float AS discount, b.taxes, b.total::float AS total,
+           p.patient_no AS "patientNo", COALESCE(p.name, b.customer_name) AS name, u.name AS "by"
+    FROM (
+      SELECT id AS bill_id, 1 AS sign, created_at AS at, method, from_deposit AS deposit, created_by_id
+      FROM bills WHERE hospital_id = ${hospitalId} AND created_at >= ${gte} AND created_at < ${lt}
+      UNION ALL
+      SELECT bill_id, -1, created_at, method, to_deposit, created_by_id
+      FROM refunds WHERE hospital_id = ${hospitalId} AND created_at >= ${gte} AND created_at < ${lt}
+    ) moved
+    JOIN bills b ON b.id = moved.bill_id
+    LEFT JOIN patients p ON p.id = b.patient_id
+    JOIN users u ON u.id = moved.created_by_id
+    ORDER BY moved.at, b.bill_no, moved.sign DESC
+    LIMIT ${MAX_FILE_LINES + 1}`);
+  const taxes = [...new Set(lines.flatMap((line) => line.taxes.map(nameOfTax)))].sort();
+  return toFile('bills', { from, to }, [
+    ['Date', 'Time', 'What', 'Bill number', 'Patient number', 'Name', 'Subtotal', 'Discount', ...taxes, 'Total', 'From deposit', 'Paid by', 'By'],
+    ...lines.map((line) => [
+      ...line.at.split(' '), line.sign > 0 ? 'Bill' : 'Refund', line.billNo, line.patientNo, line.name, line.sign * line.subtotal, line.sign * line.discount,
+      ...taxes.map((tax) => line.sign * total(line.taxes.filter((item) => nameOfTax(item) === tax))),
+      line.sign * line.total, line.sign * line.deposit, PAID_BY[line.method], line.by,
+    ]),
+  ]);
 }
 
 // -----------------------------------------------------------------------------
@@ -179,6 +218,7 @@ export async function booksOverview(hospitalId) {
   return {
     money: accounts.filter((account) => account.isMoney && (account.isActive || held.get(account.id))).map((account) => ({ ...brief(account), amount: asShown(account, held.get(account.id) ?? 0) })),
     stock: inRole('STOCK'),
+    store: inRole('STORE'),
     owed: ['SUPPLIERS', 'DEPOSITS', 'SALARIES_OWED', 'DEDUCTIONS', 'TAX'].map(inRole),
     month: { from, to: today, income: income.total, expenses: expenses.total, profit: profit.total },
     closedThrough: closed,

@@ -149,6 +149,58 @@ test('attendance: one press each way, corrected with a reason', async () => {
   assert.ok((await press(true)).work.clock.hereSince > ago(1));
 });
 
+test('attendance written down for someone who is still here is not counted twice', async () => {
+  const { admin } = await newHospital();
+  const nurse = await newStaff(admin, 'NURSE');
+  const { attendance } = await admin.get(`${HR}/attendance`);
+  const [entry] = attendance.people.find((person) => person.id === nurse.id).entries;
+  await admin.post(`${HR}/attendance/${entry.id}/correct`, { cameAt: ago(5), reason: 'Came earlier' });
+  const add = (more) => admin.post(`${HR}/attendance`, { staffId: nurse.id, note: 'Forgot', ...more });
+  assert.equal((await add({ cameAt: ago(3), leftAt: ago(2) })).code, 'HAS_ENTRY');
+  assert.equal((await add({ cameAt: ago(1) })).code, 'HAS_ENTRY'); // they could never leave
+  assert.equal((await add({ cameAt: ago(7), leftAt: ago(6) })).status, 201);
+  await nurse.me.post(`${HR}/me/clock`, { isHere: false });
+  assert.equal((await nurse.me.get(`${HR}/me/clock`)).clock.hereSince, null);
+
+  // And the other way round: since then they left and came back.
+  assert.equal((await add({ cameAt: ago(8) })).code, 'HAS_ENTRY');
+});
+
+test('the attendance sheet of a month: who came, was late, stayed away or was on leave', async () => {
+  const { admin } = await newHospital();
+  const [nurse, guard] = [await newStaff(admin, 'NURSE', 'Anita'), await newStaff(admin, 'STAFF', 'Bir')];
+  const days = (...numbers) => numbers.map((day) => `2026-11-${day}`);
+  await admin.post(`${HR}/roster`, { staffIds: [nurse.id], days: days('02', '03', '04', '05', '06'), start: '09:00', end: '17:00' });
+  const came = (who, day, from, until, more) => admin.post(`${HR}/attendance`, { staffId: who.id, cameAt: on(day, from), leftAt: until && on(day, until), note: 'Paper', ...more });
+  await came(nurse, '02', '09:15', '17:00', { breakMinutes: 30 });
+  await came(nurse, '03', '09:16', '13:00');
+  await came(nurse, '03', '14:00', '17:00'); // late once, not twice
+  await came(nurse, '07', '08:00', null); // not planned, and never closed
+  await came(guard, '30', '20:00', '23:59');
+  await admin.patch(`/hospital/staff/${guard.id}`, { isActive: false });
+  const { leaveType } = await admin.post(`${HR}/leave-types`, { name: 'Sick', isPaid: true });
+  const away = (fromDay, more) => admin.post(`${HR}/leave`, { staffId: nurse.id, leaveTypeId: leaveType.id, fromDay, requestKey: key(), ...more });
+  await admin.delete(`${HR}/roster/${(await admin.get(`${HR}/roster?day=2026-11-05`)).roster.shifts.at(-1).id}`);
+  await away('2026-11-05', { isHalfDay: true });
+  await away('2026-11-29', { toDay: '2026-12-02' });
+
+  const { sheet } = await admin.get(`${HR}/attendance/sheet?from=2026-11-01&to=2026-11-30`);
+  assert.equal(sheet.days.length, 30);
+  const row = (id) => sheet.people.find((person) => person.id === id);
+  const { marks, ...anita } = row(nurse.id);
+  assert.deepEqual(anita, { id: nurse.id, name: 'Anita', role: 'NURSE', jobTitle: null, daysPlanned: 4, daysWorked: 3, hoursWorked: 13.98, daysLate: 1, daysMissed: 1, daysOnLeave: 2.5, daysNotClosed: 1 });
+  const there = (hours, isLate = false) => ({ hours, isLate, isHere: false });
+  assert.deepEqual(marks.slice(0, 8), [null, there(7.25), there(6.73, true), { isMissed: true }, { leave: 'Sick' }, null, there(null), null]);
+  assert.deepEqual(marks.slice(-2), [{ leave: 'Sick' }, { leave: 'Sick' }]);
+  assert.deepEqual([row(guard.id).daysWorked, row(guard.id).hoursWorked], [1, 3.98]); // has left since, but was there
+  const { sheet: now } = await admin.get(`${HR}/attendance/sheet?from=${today}&to=${today}`);
+  const { daysNotClosed, marks: [mark] } = now.people.find((person) => person.id === nurse.id);
+  assert.deepEqual([daysNotClosed, mark.isHere], [0, true]); // newStaff() has pressed the button
+  assert.equal((await admin.get(`${HR}/attendance/sheet?from=2026-12-01&to=2026-11-01`)).status, 400);
+  assert.equal((await nurse.me.get(`${HR}/attendance/sheet`)).status, 403);
+  assert.ok(!(await (await newHospital()).admin.get(`${HR}/attendance/sheet?from=2026-11-01&to=2026-11-30`)).sheet.people.some((person) => person.daysWorked));
+});
+
 test('breaks: nothing can be changed on one, leaving ends it, and it is not time worked', async () => {
   const { admin, hospitalId } = await newHospital();
   const nurse = await newStaff(admin, 'NURSE');
@@ -244,6 +296,15 @@ test('work day reports: written when leaving or after, and read by the admin', a
   assert.ok(!JSON.stringify(await prisma.auditEntry.findMany({ where: { userId: { in: [nurse.id, desk.id, doctor.id] } } })).includes('dressings'));
 });
 
+test('the same salary sent twice is one salary', async () => {
+  const { admin } = await newHospital();
+  const nurse = await newStaff(admin, 'NURSE');
+  const salary = { amount: 30000, lines: [{ name: 'Dearness', kind: 'EARNING', isPercent: true, amount: 10 }] };
+  await hire(admin, nurse, salary);
+  await Promise.all([1, 2].map(() => hire(admin, nurse, salary)));
+  assert.equal((await admin.get(`${HR}/people/${nurse.id}`)).person.salaries.length, 1);
+});
+
 test('payroll: worked out from salary, leave and attendance, then settled and paid once', async () => {
   const { admin } = await newHospital();
   const [monthly, hourly, late, unset] = [await newStaff(admin, 'NURSE', 'A'), await newStaff(admin, 'STAFF', 'B'), await newStaff(admin, 'NURSE', 'C'), await newStaff(admin, 'NURSE', 'D')];
@@ -290,4 +351,17 @@ test('payroll: worked out from salary, leave and attendance, then settled and pa
   assert.equal(paid.totals.unpaid, 0);
   await accountant.post(`${url}/payments/${paid.payslips[0].payment.id}/cancel`, { reason: 'Account closed' });
   assert.equal((await accountant.get(`${HR}/payroll`)).rows[0].totals.unpaid, 27720);
+});
+
+test('payroll: a draft says whose account is switched off, and the last day ends their pay', async () => {
+  const { admin } = await newHospital();
+  const gone = await newStaff(admin, 'NURSE', 'A');
+  await hire(admin, gone, { amount: 30000 });
+  await hire(admin, await newStaff(admin, 'NURSE', 'B'), { amount: 30000 });
+  await admin.patch(`/hospital/staff/${gone.id}`, { isActive: false });
+
+  const { payroll } = await admin.post(`${HR}/payroll`, november());
+  assert.deepEqual(payroll.payslips.map((slip) => [slip.person.isActive, slip.net]), [[false, 30000], [true, 30000]]);
+  await hire(admin, gone, null, { leftOn: '2026-11-10' });
+  assert.deepEqual((await admin.post(`${HR}/payroll/${payroll.id}/refresh`)).payroll.payslips.map((slip) => slip.net), [10000, 30000]);
 });

@@ -13,10 +13,13 @@ export async function addWound(user, patientId, body) {
   const kind = readChoice(body.kind, Object.values(WoundKind), 'Choose what kind of wound it is');
   const place = readText(body, 'place', 'Where it is', { maxLength: 120, required: true });
   const since = readPastDay(body, 'since', 'When it began');
-  if (await prisma.wound.count({ where: { patientId, kind, closedAt: null, place: { equals: place, mode: 'insensitive' } } })) {
-    throw ApiError.conflict('This wound is already on the list. Add how it looks today there.');
-  }
-  await prisma.wound.create({ data: { hospitalId: user.hospitalId, patientId, kind, place, since: since && toDateColumn(since), addedById: user.id } });
+  await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM patients WHERE id = ${patientId} FOR NO KEY UPDATE`; // two people take turns
+    if (await tx.wound.count({ where: { patientId, kind, closedAt: null, place: { equals: place, mode: 'insensitive' } } })) {
+      throw ApiError.conflict('This wound is already on the list. Add how it looks today there.');
+    }
+    await tx.wound.create({ data: { hospitalId: user.hospitalId, patientId, kind, place, since: since && toDateColumn(since), addedById: user.id } });
+  });
 }
 
 async function findOpenWound(user, patientId, id) {

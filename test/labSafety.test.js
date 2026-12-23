@@ -103,6 +103,42 @@ test('correcting a critical result takes it back; a walk-in test is every doctor
   assert.equal((await waiting(other.me))[0].page, 'LAB_ORDER');
 });
 
+test('a critical result leads each doctor to a page they may open, or to none', async () => {
+  const { lab, desk, doctor, other, enter, atBench, waiting, potassium, patient } = await newLab();
+  const order = await atBench([potassium.id]);
+  await enter(order, ['7']);
+  await prisma.$executeRaw`ALTER TABLE critical_results DISABLE TRIGGER USER`;
+  await prisma.criticalResult.updateMany({ where: { orderId: order.id }, data: { createdAt: new Date(Date.now() - 31 * 60 * 1000) } });
+  await prisma.$executeRaw`ALTER TABLE critical_results ENABLE TRIGGER USER`;
+  const place = async (me) => (await waiting(me)).map(({ page, canOpen }) => [page, canOpen])[0];
+  assert.deepEqual(await place(doctor.me), ['VISIT', true]);
+  assert.deepEqual(await place(other.me), ['VISIT', false], 'not their visit, and not their patient');
+  assert.equal((await other.me.get(`/hospital/appointments/${(await waiting(other.me))[0].targetId}/visit`)).status, 404);
+  await desk.post('/hospital/appointments/walk-in', { ...HERE, patientId: patient.id, doctorId: other.id });
+  assert.deepEqual(await place(other.me), ['PATIENT_LAB', true], 'the patient comes to them too');
+  assert.equal((await other.me.get(`/hospital/records/${(await waiting(other.me))[0].targetId}`)).status, 200);
+  assert.equal((await place(lab))[1], true);
+
+  const someone = await newPatient(desk, { name: 'Only Tests' });
+  const { order: walkIn } = await desk.post('/hospital/lab/orders', { patientId: someone.id, testIds: [potassium.id] });
+  await enter((await lab.post(`/hospital/lab/orders/${walkIn.id}/samples`)).order, ['2.1']);
+  const [notice] = (await other.me.get('/hospital/notifications')).rows;
+  assert.deepEqual([notice.page, notice.text.startsWith('Critical: Only Tests')], ['CRITICAL', true]);
+});
+
+test('a doctor who answered for somebody else hears when the result was wrong', async () => {
+  const { lab, desk, doctor, other, enter, waiting, potassium } = await newLab();
+  const someone = await newPatient(desk, { name: 'Only Tests' });
+  const { order } = await desk.post('/hospital/lab/orders', { patientId: someone.id, testIds: [potassium.id] });
+  await enter((await lab.post(`/hospital/lab/orders/${order.id}/samples`)).order, ['7']);
+  const [{ id }] = await waiting(other.me);
+  assert.equal((await other.me.post(`/hospital/lab/critical/${id}/answer`, { answer: 'Phoned, comes back' })).status, 200);
+  const { tests: [test] } = order;
+  assert.equal((await lab.put(`/hospital/lab/orders/${order.id}/results`, { tests: [{ id: test.id, values: { 1: '4.2' }, version: 1, reason: 'Other tube' }] })).status, 200);
+  const told = async (me) => (await me.get('/hospital/notifications')).rows.filter((notice) => notice.text.startsWith('Corrected: Only Tests, Potassium 4.2 mmol/L') && notice.isUrgent).length;
+  assert.deepEqual([await told(other.me), await told(doctor.me)], [1, 0]);
+});
+
 test('the rules for a control', () => {
   const verdict = (...runs) => { const { verdict: word, rule } = judgeControl(runs[0], runs.slice(1)); return rule ? `${word} ${rule}` : word; };
   assert.equal(verdict(1.9), 'OK');

@@ -1,3 +1,4 @@
+import { listFollowUps } from '../../services/hospital/followUp.service.js';
 import { createPatient, getPatient, listPatients, updatePatient } from '../../services/hospital/patient.service.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 
@@ -8,6 +9,12 @@ export const getPatients = asyncHandler(async (req, res) => {
 
 export const getOnePatient = asyncHandler(async (req, res) => {
   res.status(200).json({ success: true, patient: await getPatient(req.hospital.id, Number(req.params.patientId)) });
+});
+
+/** GET /patients/:id/follow-ups: the doctors who ask less of this patient now, and until which day. */
+export const getFollowUps = asyncHandler(async (req, res) => {
+  const { id } = await getPatient(req.hospital.id, Number(req.params.patientId));
+  res.status(200).json({ success: true, followUps: await listFollowUps(req.hospital.id, id) });
 });
 
 export const addPatient = asyncHandler(async (req, res) => {

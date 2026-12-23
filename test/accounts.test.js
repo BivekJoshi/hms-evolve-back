@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import prisma from '../src/lib/prisma.js';
 import { ACCOUNTS } from '../src/config/accounts.js';
-import { journalFile } from '../src/services/hospital/account.service.js';
+import { billsFile, journalFile } from '../src/services/hospital/account.service.js';
 import { localDay } from '../src/utils/localTime.js';
 import { moveDay } from '../src/utils/payMath.js';
 import { newDoctor, newHospital, newPatient, newStaff, startApp, stopApp, writeOff } from './helpers.js';
@@ -99,6 +99,7 @@ test('everything that moves money or stock is in the books, and they balance', a
   for (const row of journal.rows) assert.equal(Math.round(row.lines.reduce((sum, line) => sum + line.amount * 100, 0)), 0, row.source);
   assert.ok(!JSON.stringify(journal).includes(patient.name));
   assert.deepEqual([...new Set((await must(admin.get(`${BOOKS}/journal?group=BILLS`))).rows.map((row) => row.source))].sort(), ['BILL', 'REFUND']);
+  assert.equal((await must(admin.get(`${BOOKS}/journal?group=constructor`))).total, (await must(admin.get(`${BOOKS}/journal`))).total); // no group of ours: everything
 
   // One account's page ends where its balance is
   const idOf = await accountsOf(admin);
@@ -176,6 +177,43 @@ test('entries by hand: expenses, moving money, opening balances, and cancelling'
   assert.equal(lines[0], 'Date,What,Number,Details,Account number,Account,Debit,Credit');
   assert.equal(lines.at(-2), `${today},Entry,7,"'=1+1, ""now""",5200,Rent,5.00,`);
   assert.equal(lines.at(-1), `${today},Entry,7,"'=1+1, ""now""",1000,Till,,5.00`);
+});
+
+test('the bills of a period as a file add up to the income report', async () => {
+  const { admin, hospitalId } = await newHospital();
+  const { service } = await must(admin.post('/hospital/services', { name: 'Dressing', price: 99.99, category: 'OTHER' }));
+  const patient = await newPatient(admin, { name: '=1+1, नमस्ते' });
+  const sell = (quantity, expectedTotal, more) => must(admin.post('/hospital/bills', { patientId: patient.id, services: [{ serviceId: service.id, quantity }], ...cash({ expectedTotal, ...more }) }));
+  await sell(3, 299.97);
+  await must(admin.post('/hospital/tax-rules', { name: 'VAT', ratePercent: 13, appliesTo: 'ALL' }));
+  await must(admin.post('/hospital/tax-rules', { name: 'Health tax', ratePercent: 5, appliesTo: 'SERVICE' }));
+  await must(admin.post(`/hospital/deposits/${patient.id}`, cash({ treatment: 100 })));
+  const { bill } = await sell(3, 341.57, { discount: 10.5, discountReason: 'Staff', fromDeposit: 100, method: 'CARD' });
+  await sell(1, 117.99, { method: 'ONLINE' });
+  await must(admin.post(`/hospital/bills/${bill.id}/refund`, cash({ reason: 'Not done' })));
+
+  const { name, text } = await billsFile(hospitalId, { from: today, to: today });
+  assert.equal(name, `bills-${today}-to-${today}.csv`);
+  const lines = text.trim().split('\r\n').map((line) => line.replace(/,\d\d:\d\d,/, ',time,'));
+  const who = `1,"'=1+1, नमस्ते"`; // a formula typed as a name stays text
+  assert.deepEqual(lines, [
+    'Date,Time,What,Bill number,Patient number,Name,Subtotal,Discount,Health tax 5%,VAT 13%,Total,From deposit,Paid by,By',
+    `${today},time,Bill,1,${who},299.97,0,0,0,299.97,0,Cash,${bill.createdBy}`,
+    `${today},time,Bill,2,${who},299.97,10.5,14.47,37.63,341.57,100,Card,${bill.createdBy}`,
+    `${today},time,Bill,3,${who},99.99,0,5,13,117.99,0,Online,${bill.createdBy}`,
+    `${today},time,Refund,2,${who},-299.97,-10.5,-14.47,-37.63,-341.57,-100,Cash,${bill.createdBy}`,
+  ]);
+  const { totals } = await must(admin.get(`/hospital/reports/income?from=${today}&to=${today}`));
+  const sum = (...columns) => Math.round(lines.slice(1).reduce((all, line) => all + columns.reduce((one, at) => one + Number(line.split(',').at(at)), 0), 0) * 100) / 100;
+  assert.deepEqual([sum(-4), sum(-6, -5), sum(-7)], [totals.earned, totals.tax, totals.discount]);
+
+  // Nobody else's, only for those who keep the books, and the audit log says who took it
+  await admin.get(`${BOOKS}/bills/file`).catch(() => {}); // a file, not JSON
+  const other = await newHospital();
+  assert.equal((await billsFile(other.hospitalId, {})).text.trim().split('\r\n').length, 1);
+  const desk = (await newStaff(admin, 'RECEPTIONIST', 'Desk')).me;
+  assert.equal((await desk.get(`${BOOKS}/bills/file`)).status, 403);
+  assert.deepEqual((await must(admin.get('/hospital/audit?kind=OPENED'))).rows.map((row) => row.text), ['Downloaded the bills']);
 });
 
 test('counting the cash, closing a month and opening it again', async () => {

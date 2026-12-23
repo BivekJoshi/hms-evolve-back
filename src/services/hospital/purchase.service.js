@@ -1,7 +1,7 @@
 import { PurchaseStatus } from '@prisma/client';
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
-import { toPaisa, toRupees } from '../../utils/billMath.js';
+import { toRupees } from '../../utils/billMath.js';
 import { paginate } from '../../utils/pagination.js';
 import { isId, readId, readPrice, readText, readWholeNumber } from '../../utils/readBody.js';
 import { readLetterhead } from './letterhead.service.js';
@@ -11,6 +11,17 @@ import { findSupplier } from './supplier.service.js';
 
 const MAX_LINES = 200;
 const OPEN = ['ORDERED', 'PART_RECEIVED'];
+
+/** Invoices price a box, and stock is counted in tablets: a box of 100 for 123.45 is 1.2345 for one. */
+const PARTS_OF_A_RUPEE = 10_000;
+
+export function readUnitCost({ unitCost }) {
+  readPrice(unitCost ?? 0, 'Price');
+  return Math.round(Number(unitCost ?? 0) * PARTS_OF_A_RUPEE) / PARTS_OF_A_RUPEE;
+}
+
+/** What a line comes to, in whole paisa. */
+export const lineCost = ({ quantity, unitCost }) => Math.round((quantity * Math.round(Number(unitCost) * PARTS_OF_A_RUPEE)) / 100);
 
 const name = { select: { name: true } };
 export const medicineName = { select: { id: true, name: true, strength: true, form: true } };
@@ -28,7 +39,7 @@ function toOrder({ createdBy, closedBy, lines, ...order }) {
     ...order,
     createdBy: createdBy.name,
     closedBy: closedBy?.name ?? null,
-    total: toRupees(lines.reduce((sum, line) => sum + line.quantity * toPaisa(line.unitCost), 0)),
+    total: toRupees(lines.reduce((sum, line) => sum + lineCost(line), 0)),
     lines: lines.map((line) => ({ ...line, unitCost: Number(line.unitCost) })),
   };
 }
@@ -87,7 +98,7 @@ export async function createPurchase(user, body) {
   const lines = readLines(body.lines).map((line) => ({
     medicineId: readId(line?.medicineId, 'Choose a medicine on every line'),
     quantity: readWholeNumber(line.quantity, 'Quantity', { min: 1, max: 1_000_000 }),
-    unitCost: readPrice(line.unitCost ?? 0, 'Price'),
+    unitCost: readUnitCost(line),
   }));
   if (new Set(lines.map((line) => line.medicineId)).size !== lines.length) throw ApiError.badRequest('The same medicine is on two lines');
   const [supplier] = await Promise.all([findSupplier(hospitalId, supplierId), readMedicines(hospitalId, lines.map((line) => line.medicineId))]);

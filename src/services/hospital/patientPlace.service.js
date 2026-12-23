@@ -11,10 +11,13 @@ import { assertAdmitted, lockStay } from './stayAccount.service.js';
 export async function findVisitNow(user, patientId, statuses = ['BOOKED', 'CHECKED_IN']) {
   const visits = await prisma.appointment.findMany({
     where: { AND: [visibleTo(user), { patientId, status: { in: statuses }, startsAt: onDay(localDay()) }] },
-    select: { id: true, status: true, startsAt: true, isWalkIn: true, tokenNo: true, doctor: { select: { id: true, name: true } } },
+    select: { id: true, status: true, startsAt: true, isWalkIn: true, tokenNo: true, doctor: { select: { id: true, name: true } }, emergencyVisit: { select: { id: true } } },
     orderBy: { startsAt: 'asc' },
   });
-  return visits.find((visit) => visit.status === 'CHECKED_IN') ?? visits[0] ?? null;
+  const now = visits.find((visit) => visit.status === 'CHECKED_IN') ?? visits[0];
+  if (!now) return null;
+  const { emergencyVisit, ...visit } = now;
+  return { ...visit, isEmergency: Boolean(emergencyVisit) };
 }
 
 /** `{ admissionId, appointmentId }`: the stay the patient is in, or the visit going on now, or neither. */

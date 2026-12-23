@@ -48,7 +48,7 @@ export async function correctReadings(user, patientId, id, body) {
   const correctReason = readText(body, 'reason', 'What was wrong', { maxLength: 255, required: true });
   const wrong = await prisma.vitalSigns.findFirst({
     where: { id, patientId, hospitalId: user.hospitalId },
-    select: { appointmentId: true, admissionId: true, createdAt: true, correction: { select: { id: true } } },
+    select: { appointmentId: true, admissionId: true, transfusionId: true, createdAt: true, correction: { select: { id: true } } },
   });
   if (!wrong) throw ApiError.notFound('These readings were not found');
   const taken = () => ApiError.conflict('Someone has already corrected these readings. Look at them again.', { code: 'CORRECTED' });

@@ -137,6 +137,12 @@ test('samples go to the lab together, on the account of the stay, and then stay 
   assert.equal((await send(surgeon.me, [head.id])).code, 'CHANGED_ELSEWHERE');
   assert.equal((await nurse.post(`${url}/samples/${head.id}/remove`, { reason: 'x' })).status, 404);
   assert.equal((await desk.get(`/hospital/admissions/${admission.id}`)).admission.account.total, 600);
+
+  // Another piece for the same test, while the lab still has the first.
+  const more = (await nurse.post(`${url}/samples`, { name: 'Bone marrow', requestKey: key() })).surgery.samples.at(-1);
+  assert.equal((await send(surgeon.me, [more.id])).code, 'ALREADY_ORDERED');
+  const { surgery: after } = await surgeon.me.post(`${url}/samples/send`, { sampleIds: [more.id], testIds: [histology.id], anyway: ['ALREADY_ORDERED'] });
+  assert.equal(new Set(after.samples.filter((row) => row.labOrder).map((row) => row.labOrder.id)).size, 2);
 });
 
 test('readings and the recovery score, which holds a patient back until somebody says why', async () => {

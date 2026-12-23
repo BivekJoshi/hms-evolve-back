@@ -107,13 +107,29 @@ test('paying: by the accountant, once, and a mistake is cancelled but kept', asy
   await assert.rejects(prisma.delivery.deleteMany({ where: { supplierId: supplier.id } }), /cannot be changed/);
 });
 
+test('a price for one finer than a paisa: owed is what the invoice says', async () => {
+  const { para, amox, order, deliver, owed, admin, supplier } = await newShop();
+  const made = await order([{ medicineId: para.id, quantity: 500, unitCost: 1.2345 }, { medicineId: amox.id, quantity: 30, unitCost: 3.3333 }]); // boxes of 100 for 123.45 and of 30 for 100
+  assert.deepEqual([made.total, made.lines.map((line) => line.unitCost)], [717.25, [1.2345, 3.3333]]);
+  const lines = [batch({ purchaseLineId: made.lines[0].id, quantity: 500, unitCost: 1.2345 }), batch({ purchaseLineId: made.lines[1].id, quantity: 30, unitCost: '3.3333' })];
+  const { delivery } = await deliver({ orderId: made.id, discount: 17.25, lines });
+  assert.deepEqual([delivery.total, delivery.lines.map((line) => [line.unitCost, line.amount])], [700, [[1.2345, 617.25], [3.3333, 100]]]);
+  assert.equal(await owed(), 700);
+  // Half a paisa goes up, here and in the database.
+  assert.equal((await deliver({ supplierId: supplier.id, lines: [batch({ medicineId: para.id, batchNo: 'B9', quantity: 3, unitCost: 0.015 })] })).delivery.total, 0.05);
+  const { report } = await admin.get('/hospital/accounts/trial-balance');
+  assert.deepEqual(report.rows.map((row) => [row.role, row.debit || -row.credit]), [['STOCK', 700.05], ['SUPPLIERS', -700.05]]);
+});
+
 test('what makes no sense is refused', async () => {
   const { admin, para, supplier, order, deliver, pharmacist } = await newShop();
   const to = { supplierId: supplier.id };
   assert.equal((await deliver({ ...to, lines: [] })).status, 400);
+  assert.equal((await deliver({ ...to, lines: [null] })).status, 400);
   assert.equal((await deliver({ ...to, lines: [batch({ medicineId: para.id, quantity: 0 })] })).status, 400);
   assert.equal((await deliver({ ...to, lines: [batch({ medicineId: para.id, expiresOn: '2020-01-01' })] })).status, 400);
   assert.equal((await deliver({ ...to, discount: 50, lines: [batch({ medicineId: para.id })] })).status, 400);
+  assert.equal((await deliver({ ...to, lines: [batch({ medicineId: para.id, quantity: 1_000_000, unitCost: 10_000_000 })] })).status, 400); // more than the database can hold
   const made = await order([{ medicineId: para.id, quantity: 1, unitCost: 2 }]);
   assert.equal((await deliver({ orderId: made.id, lines: [batch({ purchaseLineId: 999999 })] })).status, 400);
   assert.equal((await pharmacist.post(`${AT}/orders`, { ...to, requestKey: key(), lines: [1, 2].map(() => ({ medicineId: para.id, quantity: 1, unitCost: 1 })) })).status, 400);

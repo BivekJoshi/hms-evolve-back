@@ -1,5 +1,6 @@
 import multer from 'multer';
 import { env } from '../config/env.js';
+import { ApiError } from '../utils/ApiError.js';
 import { cleanForm } from './cleanInput.js';
 
 /**
@@ -17,5 +18,6 @@ const receiveFile = upload.single('file');
 export const receiveDocument = (req, res, next) =>
   receiveFile(req, res, (error) => {
     if (!error) cleanForm(req);
-    next(error);
+    // Anything but a limit of ours is a form that broke off or can't be read: not a fault of the server.
+    next(error && !(error instanceof multer.MulterError) ? ApiError.badRequest('The file did not arrive whole. Send it again.') : error);
   });

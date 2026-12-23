@@ -235,3 +235,25 @@ test('billing is kept to the right roles and the right hospital', async () => {
   }
   assert.equal((await a.desk.post('/hospital/tax-rules', { name: 'Mine', ratePercent: 1 })).status, 403);
 });
+
+test('who took how much today, for handing it over', async () => {
+  const { admin, desk, patient, hospitalId } = await newClinic();
+  const { me: second, id: secondId } = await newStaff(admin, 'RECEPTIONIST', 'Bina');
+  const { service } = await admin.post('/hospital/services', { name: 'Dressing', price: 200.1 });
+  const sell = async (who, quantity, more) => (await who.post('/hospital/bills', { patientId: patient.id, services: [{ serviceId: service.id, quantity }], ...pay(Math.round(quantity * 20010) / 100, more) })).bill;
+  await sell(desk, 1);
+  const { id } = await sell(desk, 3);
+  await sell(second, 2, { method: 'CARD', reference: 'SLIP-1' });
+  await second.post(`/hospital/deposits/${patient.id}`, { treatment: 1000, method: 'CASH', requestKey: `key-${++keys}` });
+  await sell(second, 1, { fromDeposit: 200.1 }); // no money in the till
+  await admin.post(`/hospital/bills/${id}/refund`, { reason: 'Wrong patient', method: 'CASH' });
+
+  const { takers, takings } = await desk.get(`/hospital/bills?day=${localDay()}`);
+  assert.equal(takers.length, 3);
+  assert.deepEqual(takers.find((person) => person.id === secondId), { id: secondId, name: 'Bina', amounts: { CARD: 400.2, CASH: 1000 } });
+  assert.deepEqual(takers.map((person) => person.amounts.CASH).sort((a, b) => a - b), [-600.3, 800.4, 1000]);
+  const cash = takers.reduce((sum, person) => sum + Math.round((person.amounts.CASH ?? 0) * 100), 0) / 100;
+  assert.equal(cash, Math.round((takings.collected.CASH - takings.refunded.CASH) * 100) / 100, 'together it is what is in the till');
+  assert.equal((await desk.get('/hospital/bills')).takers, null);
+  assert.deepEqual((await (await newHospital()).admin.get(`/hospital/bills?day=${localDay()}`)).takers, [], `nothing of hospital ${hospitalId}`);
+});

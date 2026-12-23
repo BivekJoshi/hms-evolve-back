@@ -83,6 +83,14 @@ async function assertNoUpcoming(doctor) {
   throw ApiError.conflict(`${doctor.name} has appointments open: ${open}. See, move or cancel them first.`, { code: 'HAS_APPOINTMENTS' });
 }
 
+/** Two admins may switch each other off at the same moment: the second is refused. */
+async function assertAdminLeft(tx, hospitalId, staffId) {
+  await tx.$queryRaw`SELECT id FROM hospitals WHERE id = ${hospitalId} FOR NO KEY UPDATE`;
+  if (!(await tx.user.count({ where: { hospitalId, role: 'ADMIN', isActive: true, id: { not: staffId } } }))) {
+    throw ApiError.conflict('This is the only admin left. Make somebody else an admin first.', { code: 'LAST_ADMIN' });
+  }
+}
+
 /** Edit an account. Fields left out stay as they are. A new password or switching it off ends its sign-ins. */
 export async function updateStaff(hospitalId, staffId, body, actingUserId) {
   const person = await prisma.user.findFirst({ where: { id: staffId, hospitalId }, select: publicUserSelect });
@@ -108,14 +116,15 @@ export async function updateStaff(hospitalId, staffId, body, actingUserId) {
   if (person.role === 'DOCTOR' && (changesRole || switchesOff)) await assertNoUpcoming(person);
   if (data.isActive && !person.isActive) await assertSeatFree(hospitalId);
 
-  const [updated] = await prisma.$transaction([
-    prisma.user.update({ where: { id: staffId }, data, select: publicUserSelect }),
-    ...(data.role === 'DOCTOR'
-      ? [prisma.doctorProfile.upsert({ where: { userId: staffId }, update: {}, create: { userId: staffId } })]
-      : []),
+  return prisma.$transaction(async (tx) => {
+    if (person.role === 'ADMIN' && (changesRole || switchesOff)) await assertAdminLeft(tx, hospitalId, staffId);
+    const updated = await tx.user.update({ where: { id: staffId }, data, select: publicUserSelect });
+    if (data.role === 'DOCTOR') await tx.doctorProfile.upsert({ where: { userId: staffId }, update: {}, create: { userId: staffId } });
     // Someone who has left can't finish anything: others with the role can take it.
-    ...(switchesOff ? [prisma.staffTask.updateMany({ where: { assigneeId: staffId, status: 'OPEN' }, data: { assigneeId: null, role: person.role } })] : []),
-    ...(switchesOff || data.password ? [prisma.session.deleteMany({ where: { userId: staffId } })] : []),
-  ]);
-  return updated;
+    if (switchesOff) await tx.staffTask.updateMany({ where: { assigneeId: staffId, status: 'OPEN' }, data: { assigneeId: null, role: person.role } });
+    if (switchesOff || data.password) await tx.session.deleteMany({ where: { userId: staffId } });
+    // A reset link already in an inbox must not undo the new password.
+    if (data.password) await tx.passwordResetToken.deleteMany({ where: { userId: staffId } });
+    return updated;
+  });
 }

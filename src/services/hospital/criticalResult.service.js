@@ -4,13 +4,17 @@ import { patientSelect } from '../../lib/selects.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { paginate } from '../../utils/pagination.js';
 import { readText } from '../../utils/readBody.js';
+import { staysOf } from './admissionView.service.js';
+import { visibleTo } from './appointment.service.js';
 import { placeOf } from './notice.service.js';
 import { toPatient } from './patient.service.js';
+import { patientsOf } from './patientAccess.service.js';
 
 /**
  * Results that can't wait. Each stays open until a doctor has read it in the app
  * and said what they do, or the lab has phoned someone who repeated it back. The
- * doctor who ordered the test sees it first; half an hour later every doctor does.
+ * doctor who ordered the test sees it first, and the one who has the patient now; half
+ * an hour later every doctor does.
  */
 
 const EVERYONE_AFTER_MINUTES = 30;
@@ -19,13 +23,38 @@ const name = { select: { id: true, name: true, phone: true } };
 const select = {
   id: true, summary: true, status: true, createdAt: true, answeredAt: true, toldName: true, answer: true, orderId: true,
   doctor: name, answeredBy: { select: { name: true } },
-  order: { select: { id: true, appointmentId: true, admissionId: true, patientId: true, orderedBy: { select: { role: true } } } },
+  order: { select: { id: true, appointmentId: true, admissionId: true, patientId: true, orderedBy: { select: { role: true } }, appointment: { select: { status: true, doctor: name } } } },
   patient: { select: { ...patientSelect, admissions: { where: { status: 'ADMITTED' }, select: { stays: { where: { endedAt: null }, select: { wardName: true, bedName: true } } } } } },
 };
 
-function toCritical({ order, answeredBy, patient: { admissions, ...patient }, ...row }) {
+/** Another doctor may have taken the visit over since the test was ordered: they have the patient now. */
+const NOT_HELD = ['CANCELLED', 'NO_SHOW'];
+const doctorNow = ({ appointment }, ordered) => (ordered && appointment && !NOT_HELD.includes(appointment.status) ? appointment.doctor : ordered);
+
+function toCritical({ order, answeredBy, doctor, patient: { admissions, ...patient }, ...row }) {
   const [bed = null] = admissions[0]?.stays ?? [];
-  return { ...row, ...placeOf(order, 'LAB'), answeredBy: answeredBy?.name ?? null, patient: toPatient(patient), bed };
+  return { ...row, doctor: doctorNow(order, doctor), ...placeOf(order, 'LAB'), answeredBy: answeredBy?.name ?? null, patient: toPatient(patient), bed };
+}
+
+/**
+ * The same rows with `canOpen`: whether `page` is one this person may open. A doctor
+ * who sees somebody else's result may still have the patient's record, and is led there.
+ */
+async function withPlaces(user, rows) {
+  if (roleOf(user).isLab) return rows.map((row) => ({ ...toCritical(row), canOpen: true }));
+  const idsOf = (field) => rows.map(({ order }) => order[field]).filter(Boolean);
+  const [stays, visits, patients] = await Promise.all([
+    prisma.admission.findMany({ where: { AND: [staysOf(user), { id: { in: idsOf('admissionId') } }] }, select: { id: true } }),
+    prisma.appointment.findMany({ where: { AND: [visibleTo(user), { id: { in: idsOf('appointmentId') }, status: { notIn: ['CANCELLED', 'NO_SHOW'] } }] }, select: { id: true } }),
+    prisma.patient.findMany({ where: { AND: [patientsOf(user), { id: { in: idsOf('patientId') } }] }, select: { id: true } }),
+  ]);
+  const has = (list, id) => list.some((item) => item.id === id);
+  return rows.map((row) => {
+    const { admissionId, appointmentId, patientId } = row.order;
+    const isRecord = has(patients, patientId);
+    if (admissionId ? has(stays, admissionId) : appointmentId && has(visits, appointmentId)) return { ...toCritical(row), canOpen: true };
+    return { ...toCritical(row), ...(isRecord && { page: 'PATIENT_LAB', targetId: patientId }), canOpen: isRecord };
+  });
 }
 
 const roleOf = (user) => {
@@ -39,7 +68,7 @@ function waitingFor(user) {
   const open = { hospitalId: user.hospitalId, status: 'OPEN' };
   if (isLab) return open;
   if (!isDoctor) return null;
-  return { ...open, OR: [{ doctorId: user.id }, { doctorId: null }, { createdAt: { lt: new Date(Date.now() - EVERYONE_AFTER_MINUTES * 60 * 1000) } }] };
+  return { ...open, OR: [{ doctorId: user.id }, { doctorId: null }, { order: { appointment: { status: { notIn: NOT_HELD }, doctorId: user.id } } }, { createdAt: { lt: new Date(Date.now() - EVERYONE_AFTER_MINUTES * 60 * 1000) } }] };
 }
 
 /** Asked for once a minute by everyone who is signed in, with the number on the bell. */
@@ -56,11 +85,11 @@ export async function listCritical(user, query) {
     count: () => prisma.criticalResult.count({ where }),
     find: (range) => prisma.criticalResult.findMany({ where, ...range, select, orderBy: { id: isPast ? 'desc' : 'asc' } }),
   });
-  return { ...page, rows: page.rows.map(toCritical), list: isPast ? 'ANSWERED' : 'OPEN' };
+  return { ...page, rows: await withPlaces(user, page.rows), list: isPast ? 'ANSWERED' : 'OPEN' };
 }
 
 /** "Potassium 6.9 mmol/L, Sodium 110 mmol/L" */
-const sum = (rows) => rows.map(({ name: part, value, unit }) => `${part} ${value}${unit ? ` ${unit}` : ''}`).join(', ').slice(0, 500);
+export const sum = (rows) => rows.map(({ name: part, value, unit }) => `${part} ${value}${unit ? ` ${unit}` : ''}`).join(', ').slice(0, 500);
 
 /**
  * A report was written, in the same transaction. What the one before it raised no
@@ -79,6 +108,10 @@ export async function raiseCritical(tx, user, order, { reportId, orderTestId, ro
     select: { summary: true, doctorId: true },
   });
 }
+
+/** The doctors who already said what they do about an earlier report of this test. */
+export const answeredBy = async (tx, orderTestId) =>
+  (await tx.criticalResult.findMany({ where: { status: 'SEEN', report: { orderTestId } }, distinct: ['answeredById'], select: { answeredById: true } })).map((row) => row.answeredById);
 
 /**
  * A doctor: `{ answer }`, what they do about it. The lab: `{ toldName, repeated: true,

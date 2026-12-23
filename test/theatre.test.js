@@ -122,3 +122,18 @@ test('going home: not from the theatre, and what was planned is cancelled', asyn
   assert.equal((await plan()).code, 'NOT_ADMITTED');
   assert.equal((await admin.get(`${AT}/surgeries`)).status, 403);
 });
+
+test('those who would have operated hear when the patient leaves or dies before it', async () => {
+  const { desk, surgeon, other, admit, plan } = await newTheatre();
+  const toldOf = async (who, id) => (await who.me.get('/hospital/notifications')).rows.filter((notice) => notice.page === 'SURGERY' && notice.targetId === id && notice.text.startsWith('Operation cancelled')).length;
+  const byMistake = await admit(1);
+  const { surgery: first } = await plan({ admissionId: byMistake.id, serviceId: null });
+  assert.equal((await desk.post(`/hospital/admissions/${byMistake.id}/cancel`, { reason: 'Wrong person' })).status, 200);
+  assert.deepEqual([await toldOf(surgeon, first.id), await toldOf(other, first.id)], [1, 1]);
+
+  const dying = await admit(2);
+  const { surgery: second } = await plan({ admissionId: dying.id, serviceId: null });
+  const death = { diedAt: new Date(Date.now() - 1000).toISOString(), place: 'HERE', cause: 'Sepsis' };
+  assert.equal((await surgeon.me.post(`/hospital/records/${dying.patient.id}/death`, death)).status, 201);
+  assert.deepEqual([await toldOf(surgeon, second.id), await toldOf(other, second.id)], [0, 1], 'not whoever wrote it down');
+});

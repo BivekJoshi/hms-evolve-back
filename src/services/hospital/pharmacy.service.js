@@ -10,7 +10,8 @@ import { alreadyRefunded, getBill, issueBill, oncePerPayment, prepareBill, prepa
 import { givesControlled, needWitness } from './controlled.service.js';
 import { depositColumns, toDeposit } from './deposit.service.js';
 import { fullName, medicineSelect, withAvailable } from './medicine.service.js';
-import { getPatient } from './patient.service.js';
+import { getPatient, searchPatients } from './patient.service.js';
+import { assertAlive } from './patientBooking.service.js';
 import { insuranceDiscounts } from './patientInsurance.service.js';
 import { checkMedicines, refuseSevere } from './prescribing.service.js';
 import { addCharges, assertAccountOpen, assertAdmitted, cancelCharges, currentStaySelect, lockStay, whereNow } from './stayAccount.service.js';
@@ -41,7 +42,7 @@ const QUEUE_LIMIT = 1000;
  * Where prescriptions stand. A medicine is done when as many were given as the
  * doctor wrote, or, if the doctor didn't say, as the pharmacist said it needs. So
  * is all of it once a patient gave back what was left over, and one the doctor stopped.
- * `filter` picks them by the consultation `c` and its patient `t`.
+ * `filter` picks them by the consultation `c`.
  */
 const prescriptionStatuses = (hospitalId, filter, order) => prisma.$queryRaw`
   WITH medicine AS (
@@ -49,7 +50,6 @@ const prescriptionStatuses = (hospitalId, filter, order) => prisma.$queryRaw`
            COALESCE(SUM(l.quantity) FILTER (WHERE r.id IS NULL AND k.id IS NULL), 0) AS given,
            COALESCE(p.quantity, MAX(l.needed) FILTER (WHERE r.id IS NULL AND k.id IS NULL), 1) AS needed
     FROM consultations c
-    JOIN patients t ON t.id = c.patient_id
     JOIN prescribed_medicines p ON p.consultation_id = c.id
     LEFT JOIN dispense_lines l ON l.prescribed_id = p.id
     LEFT JOIN dispenses d ON d.id = l.dispense_id
@@ -68,8 +68,10 @@ const prescriptionStatuses = (hospitalId, filter, order) => prisma.$queryRaw`
 export async function listPrescriptions(user, query) {
   const search = query.search?.toString().trim();
   const { gte, lt } = onDay(isDay(query.day) ? query.day : localDay());
-  const filter = search
-    ? Prisma.sql`(POSITION(LOWER(${search}) IN LOWER(t.name)) > 0 OR POSITION(${search} IN t.phone) > 0 OR t.patient_no::text = ${search})`
+  // Found like everywhere else: words in any order, numbers however they are written.
+  const found = search && (await prisma.patient.findMany({ where: { hospitalId: user.hospitalId, ...searchPatients(query), consultations: { some: { finishedAt: { not: null } } } }, select: { id: true }, orderBy: { id: 'desc' }, take: QUEUE_LIMIT }));
+  const filter = found
+    ? Prisma.sql`c.patient_id = ANY(${found.map((patient) => patient.id)}::int[])`
     : Prisma.sql`c.finished_at >= ${gte} AND c.finished_at < ${lt}`;
   const all = await prescriptionStatuses(user.hospitalId, filter, search ? Prisma.sql`DESC` : Prisma.sql`ASC`);
 
@@ -338,6 +340,7 @@ async function sell(user, body) {
     otherLines: charges.map(({ medicineId: _medicineId, ...line }) => line),
   });
   const billId = await prisma.$transaction(async (tx) => {
+    if (patientId) await assertAlive(tx, patientId); // on a stay it is still written down: it may have been used
     await startBill(tx, bill);
     const lines = await take(tx);
     const id = await issueBill(tx, bill);

@@ -7,6 +7,7 @@ import { countDays, leaveDaysWithin, workOutPay } from '../../utils/payMath.js';
 import { readMethod } from '../../utils/paymentMethod.js';
 import { readDay, readId, readText } from '../../utils/readBody.js';
 import { workedDuring } from './attendance.service.js';
+import { freeShares, settleShares, shareDue } from './doctorShare.service.js';
 import { readPayLines } from './employment.service.js';
 import { assertBooksOpen, closedThrough } from './ledger.service.js';
 import { letterheadSelect, toLetterhead } from './letterhead.service.js';
@@ -26,7 +27,7 @@ const MONEY = ['rate', 'gross', 'deductions', 'net', 'employer'];
 const slipSelect = {
   id: true, userId: true, jobTitle: true, basis: true, rate: true, periodDays: true, employedDays: true, unpaidDays: true, daysWorked: true, hoursWorked: true, openEntries: true,
   lines: true, extras: true, gross: true, deductions: true, net: true, employer: true,
-  user: { select: { name: true, employment: { select: { staffNo: true, panNo: true, bankName: true, bankAccount: true, department: name } } } },
+  user: { select: { name: true, isActive: true, employment: { select: { staffNo: true, panNo: true, bankName: true, bankAccount: true, department: name } } } },
   payments: { where: { cancelledAt: null }, select: { id: true, method: true, reference: true, paidOn: true, createdBy: name } },
 };
 const runSelect = {
@@ -39,7 +40,7 @@ function toSlip({ user, payments: [payment], ...slip }) {
   return {
     ...slip,
     ...Object.fromEntries([...MONEY, 'unpaidDays', 'hoursWorked'].map((field) => [field, Number(slip[field])])),
-    person: { name: user.name, ...job, department: department?.name ?? null },
+    person: { name: user.name, isActive: user.isActive, ...job, department: department?.name ?? null },
     payment: payment ? { ...payment, paidOn: fromDateColumn(payment.paidOn), createdBy: payment.createdBy.name } : null,
   };
 }
@@ -64,10 +65,10 @@ export async function listPayrolls(hospitalId, query) {
 // Working it out
 // -----------------------------------------------------------------------------
 
-/** People employed in the period, with the salary they had at its end (or on their last day). */
-async function employedDuring(db, hospitalId, from, to) {
+/** People employed in the period, with the salary they had at its end (or on their last day). And those in `alsoIds`: who has left may still get a share of fees that were paid later. */
+async function employedDuring(db, hospitalId, from, to, alsoIds = []) {
   const people = await db.employment.findMany({
-    where: { hospitalId, joinedOn: { lte: toDateColumn(to) }, OR: [{ leftOn: null }, { leftOn: { gte: toDateColumn(from) } }] },
+    where: { hospitalId, OR: [{ joinedOn: { lte: toDateColumn(to) }, OR: [{ leftOn: null }, { leftOn: { gte: toDateColumn(from) } }] }, { userId: { in: alsoIds } }] },
     select: { userId: true, jobTitle: true, joinedOn: true, leftOn: true, user: name, salaries: { select: { effectiveFrom: true, basis: true, amount: true, lines: true }, orderBy: [{ effectiveFrom: 'desc' }, { id: 'desc' }] } },
     orderBy: { userId: 'asc' },
   });
@@ -88,14 +89,16 @@ async function paidElsewhere(db, hospitalId, run) {
   return new Set(slips.map((slip) => slip.userId));
 }
 
-/** Write a draft's payslips as everything stands now, keeping what was added by hand. Call it with the hospital locked. */
+/** Write a draft's payslips as everything stands now, keeping what was added by hand: `{ slips, shares }`, with the lines behind the shares. Call it with the hospital locked. */
 async function workOut(tx, hospitalId, run) {
+  const due = await shareDue(tx, hospitalId, run.to);
+  const withShare = [...due.keys()].filter((userId) => due.get(userId).total > 0);
   const [people, elsewhere, earlier] = await Promise.all([
-    employedDuring(tx, hospitalId, run.from, run.to),
+    employedDuring(tx, hospitalId, run.from, run.to, withShare),
     paidElsewhere(tx, hospitalId, run),
     tx.payslip.findMany({ where: { runId: run.id }, select: { userId: true, extras: true } }),
   ]);
-  const payable = people.filter((person) => person.salary && !elsewhere.has(person.userId));
+  const payable = people.filter((person) => (person.salary || withShare.includes(person.userId)) && !elsewhere.has(person.userId));
   const userIds = payable.map((person) => person.userId);
   const [worked, unpaid] = await Promise.all([
     workedDuring(tx, userIds, run.from, run.to),
@@ -116,12 +119,13 @@ async function workOut(tx, hospitalId, run) {
       ...worked.get(userId),
     };
     const extras = earlier.find((slip) => slip.userId === userId)?.extras ?? [];
-    return { runId: run.id, userId, jobTitle, basis: salary.basis, rate: salary.amount, ...facts, extras, ...workOutPay({ salary, ...facts, extras }) };
+    const feeShare = Math.max(0, due.get(userId)?.total ?? 0);
+    return { runId: run.id, userId, jobTitle, basis: salary?.basis ?? 'MONTHLY', rate: salary?.amount ?? 0, ...facts, extras, ...workOutPay({ salary, ...facts, extras, feeShare }) };
   });
   // A payslip keeps its id: someone may have the page open.
   await tx.payslip.deleteMany({ where: { runId: run.id, userId: { notIn: userIds } } });
   for (const slip of data) await tx.payslip.upsert({ where: { runId_userId: { runId: run.id, userId: slip.userId } }, update: slip, create: slip });
-  return data;
+  return { slips: data, shares: userIds.filter((userId) => withShare.includes(userId)).flatMap((userId) => due.get(userId).lines) };
 }
 
 const lockHospital = (tx, hospitalId) => tx.$queryRaw`SELECT id FROM hospitals WHERE id = ${hospitalId} FOR NO KEY UPDATE`;
@@ -143,13 +147,19 @@ export async function getPayroll(hospitalId, id) {
   if (!run) throw ApiError.notFound('Payroll not found');
   const { payslips, hospital, ...rest } = run;
   const shown = toRun(rest);
-  let leftOut = [];
+  let [leftOut, shareWaits] = [[], []];
   if (run.status === 'DRAFT') {
     const period = { id, from: shown.fromDay, to: shown.toDay };
-    const [people, elsewhere] = await Promise.all([employedDuring(prisma, hospitalId, period.from, period.to), paidElsewhere(prisma, hospitalId, period)]);
-    leftOut = people.filter((person) => !person.salary || elsewhere.has(person.userId)).map(({ userId, name: personName, salary }) => ({ id: userId, name: personName, why: salary ? 'PAID_ELSEWHERE' : 'NO_SALARY' }));
+    const due = await shareDue(prisma, hospitalId, period.to);
+    const [people, elsewhere] = await Promise.all([employedDuring(prisma, hospitalId, period.from, period.to, [...due.keys()]), paidElsewhere(prisma, hospitalId, period)]);
+    const isIn = new Set(payslips.map((slip) => slip.userId));
+    // Somebody who left before these days is only here for their share.
+    const wereHere = people.filter((person) => person.firstDay <= person.lastDay);
+    leftOut = wereHere.filter((person) => !isIn.has(person.userId) && (!person.salary || elsewhere.has(person.userId))).map(({ userId, name: personName }) => ({ id: userId, name: personName, why: elsewhere.has(userId) ? 'PAID_ELSEWHERE' : 'NO_SALARY' }));
+    // Below zero after refunds, or for the next payroll they are in.
+    shareWaits = people.filter(({ userId }) => due.get(userId)?.total < 0 || (due.get(userId)?.total > 0 && elsewhere.has(userId))).map(({ userId, name: personName }) => ({ id: userId, name: personName, amount: due.get(userId).total }));
   }
-  return { ...shown, hospital: toLetterhead(hospital), totals: totalsOf(payslips), payslips: payslips.map(toSlip), leftOut };
+  return { ...shown, hospital: toLetterhead(hospital), totals: totalsOf(payslips), payslips: payslips.map(toSlip), leftOut, shareWaits };
 }
 
 export async function createPayroll(user, body) {
@@ -167,14 +177,14 @@ export async function createPayroll(user, body) {
     if (same) return same.id;
     const { lastPayrollNo } = await tx.hospital.update({ where: { id: hospitalId }, data: { lastPayrollNo: { increment: 1 } }, select: { lastPayrollNo: true } });
     const run = await tx.payrollRun.create({ data: { hospitalId, runNo: lastPayrollNo, fromDay: toDateColumn(from), toDay: toDateColumn(to), requestKey, createdById: user.id }, select: { id: true } });
-    const slips = await workOut(tx, hospitalId, { id: run.id, from, to });
-    if (!slips.length) throw ApiError.conflict('Nobody is left to pay for these days. Set salaries on the staff pages first, or look at the payrolls you already have.', { code: 'NOBODY_TO_PAY' });
+    const { slips } = await workOut(tx, hospitalId, { id: run.id, from, to });
+    if (!slips.length) throw ApiError.conflict('Nobody is left to pay for these days. Set salaries or shares of the fees on the staff pages first, or look at the payrolls you already have.', { code: 'NOBODY_TO_PAY' });
     return run.id;
   }, { timeout: 20_000 });
   return getPayroll(hospitalId, id);
 }
 
-/** Work a draft out again, after a salary, leave or attendance was put right. */
+/** Work a draft out again, after a salary, leave, attendance or a share of the fees was put right. */
 export async function refreshPayroll(hospitalId, id) {
   await prisma.$transaction(async (tx) => {
     const run = await lockRun(tx, hospitalId, id);
@@ -206,13 +216,14 @@ export async function finishPayroll(user, id) {
     if (run.status === 'FINAL') return false; // pressed twice
     assertDraft(run);
     const seen = summary(await tx.payslip.findMany({ where: { runId: id }, select: { userId: true, gross: true, deductions: true, employer: true } }));
-    const slips = await workOut(tx, hospitalId, run);
+    const { slips, shares } = await workOut(tx, hospitalId, run);
     if (summary(slips) !== seen) return true; // and keep the new figures
     const negative = slips.find((slip) => slip.net < 0);
     if (negative) {
       const person = await tx.user.findUnique({ where: { id: negative.userId }, select: { name: true } });
       throw ApiError.conflict(`${person.name} would be paid less than nothing. Lower the deductions, or take the rest next month.`, { code: 'BELOW_ZERO' });
     }
+    await settleShares(tx, hospitalId, id, shares);
     // It counts in the books for the month it pays, unless that is closed or not over yet.
     const today = localDay();
     const closed = await closedThrough(tx, hospitalId);
@@ -220,7 +231,7 @@ export async function finishPayroll(user, id) {
     await tx.payrollRun.update({ where: { id }, data: { status: 'FINAL', finishedAt: new Date(), finishedById: user.id, bookedOn: toDateColumn(bookedOn) } });
     return false;
   }, { timeout: 20_000 });
-  if (hasChanged) throw ApiError.conflict('A salary, leave or attendance changed in the meantime. Look at the new figures, then finish.', { code: 'TOTAL_CHANGED' });
+  if (hasChanged) throw ApiError.conflict('A salary, leave, attendance or a share of the fees changed in the meantime. Look at the new figures, then finish.', { code: 'TOTAL_CHANGED' });
   return getPayroll(hospitalId, id);
 }
 
@@ -234,6 +245,7 @@ export async function cancelPayroll(user, id, body) {
       throw ApiError.conflict('Someone was already paid from this payroll. Put a mistake right with a line on the next one.', { code: 'ALREADY_PAID' });
     }
     await tx.payrollRun.update({ where: { id }, data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledById: user.id, cancelReason } });
+    await freeShares(tx, id);
   });
   return getPayroll(user.hospitalId, id);
 }
@@ -278,9 +290,9 @@ export async function cancelSalaryPayment(user, id, paymentId, body) {
 export async function ownPayslips(userId) {
   const slips = await prisma.payslip.findMany({
     where: { userId, run: { status: 'FINAL' } },
-    select: { ...slipSelect, run: { select: { fromDay: true, toDay: true, runNo: true, hospital: { select: letterheadSelect } } } },
+    select: { ...slipSelect, run: { select: { id: true, fromDay: true, toDay: true, runNo: true, hospital: { select: letterheadSelect } } } },
     orderBy: { run: { fromDay: 'desc' } },
     take: 24,
   });
-  return slips.map(({ run, ...slip }) => ({ ...toSlip(slip), runNo: run.runNo, fromDay: fromDateColumn(run.fromDay), toDay: fromDateColumn(run.toDay), hospital: toLetterhead(run.hospital) }));
+  return slips.map(({ run, ...slip }) => ({ ...toSlip(slip), runId: run.id, runNo: run.runNo, fromDay: fromDateColumn(run.fromDay), toDay: fromDateColumn(run.toDay), hospital: toLetterhead(run.hospital) }));
 }

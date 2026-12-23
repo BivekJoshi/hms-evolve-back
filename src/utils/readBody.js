@@ -12,6 +12,9 @@ export const isId = (value) => Number.isInteger(value) && value > 0 && value <= 
 /** One plain address. With a comma, semicolon or bracket in it, the mail would go to somebody else. */
 export const EMAIL_PATTERN = /^[^\s@,;:<>()[\]"\\]+@[^\s@,;:<>()[\]"\\]+\.[^\s@,;:<>()[\]"\\]+$/;
 
+/** Several fields by their readers: `{ name: (body) => … }`. */
+export const readFields = (fields, body) => Object.fromEntries(Object.entries(fields).map(([field, read]) => [field, read(body)]));
+
 /** Trimmed text, or null when blank. */
 export function readText(body, field, label, { maxLength, required = false }) {
   const raw = body[field];
@@ -88,7 +91,8 @@ export function readComingDay(body, field, label) {
 /** A moment, sent as an ISO date and time. */
 export function readMoment(value, label) {
   const moment = typeof value === 'string' ? new Date(value) : null;
-  if (!moment || Number.isNaN(moment.getTime())) throw ApiError.badRequest(`${label} must be a date and time`);
+  // The same years as a day (localTime.js): past them the database and the arithmetic fail.
+  if (!moment || !(moment.getUTCFullYear() >= 1800 && moment.getUTCFullYear() < 2200)) throw ApiError.badRequest(`${label} must be a date and time`);
   return moment;
 }
 

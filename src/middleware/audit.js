@@ -11,9 +11,11 @@ export const audit = (req, res, next) => {
   const write = (answer) =>
     writeRequest({
       user: req.user,
-      method: req.method,
-      path: `${req.baseUrl}${req.route?.path ?? ''}`.replace('/api/hospital', '').replace(/(.)\/$/, '$1'),
-      address: req.originalUrl.split('?')[0].replace('/api/hospital', ''),
+      // The router takes HEAD for GET, and doesn't mind capitals: what is looked up here must not either.
+      method: req.method === 'HEAD' ? 'GET' : req.method,
+      path: `${req.baseUrl.toLowerCase()}${req.route?.path ?? ''}`.replace('/api/hospital', '').replace(/(.)\/$/, '$1'),
+      address: req.originalUrl.split('?')[0].replace(/^.*?\/api\/hospital/i, ''),
+      about: res.locals.auditedAs,
       params: req.params,
       body: req.body,
       answer,
@@ -31,9 +33,9 @@ export const audit = (req, res, next) => {
       .catch(next);
     return res;
   };
-  // A file is sent without res.json.
-  res.once('finish', () => {
-    if (!isWritten && res.statusCode < 400) write(null).catch(report);
+  // A file is sent without res.json. Also when the reader hangs up on the last of it.
+  res.once('close', () => {
+    if (!isWritten && res.headersSent && res.statusCode < 400) write(null).catch(report);
   });
   next();
 };

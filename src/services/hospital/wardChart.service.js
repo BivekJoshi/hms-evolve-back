@@ -3,11 +3,13 @@ import prisma from '../../lib/prisma.js';
 import { latestReadingFirst, readingsThatCount } from '../../lib/selects.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { nextDose } from '../../utils/doseTimes.js';
-import { localDay } from '../../utils/localTime.js';
-import { isId, readChoice, readId, readMoment, readText, readWholeNumber } from '../../utils/readBody.js';
+import { localDay, sayMoment } from '../../utils/localTime.js';
+import { isSameMedicine } from '../../utils/medicineMatch.js';
+import { isId, readChoice, readId, readMoment, readText, readWholeNumber, saidAnyway } from '../../utils/readBody.js';
 import { findAdmission } from './admissionView.service.js';
 import { planSelect, readPlan, toPlan } from './carePlan.service.js';
 import { lookUp } from './medicineSafety.service.js';
+import { unansweredAllergies } from './prescribing.service.js';
 import { assertAdmitted, lockStay } from './stayAccount.service.js';
 import { askWitness, listColleagues } from './witness.service.js';
 
@@ -39,16 +41,23 @@ export const orderedFor = ({ id, appointmentId }) => ({
 /**
  * When each medicine of a stay is due next: `Map(id → { dueAt, isLate })`, without
  * those that can't be told. `medicines` come newest order first, each with `lastAt`,
- * its last entry of any kind. Ordered again, only the newest order counts.
+ * its last entry of any kind. Ordered again, only the newest order counts, but from
+ * the last dose given under an earlier one.
  */
 export function dosesDue(medicines, admittedAt) {
+  const nameOf = (medicine) => medicine.trim().toLowerCase();
+  const lastOf = new Map();
+  for (const { name: medicine, lastAt } of medicines) if (lastAt > (lastOf.get(nameOf(medicine)) ?? 0)) lastOf.set(nameOf(medicine), lastAt);
   const due = new Map();
   const seen = new Set();
   for (const { id, name: medicine, frequency, duration, orderedAt, lastAt, isStopped, isTimeCritical } of medicines) {
-    const key = medicine.trim().toLowerCase();
+    const key = nameOf(medicine);
     if (seen.has(key)) continue;
     seen.add(key);
-    const next = isStopped ? null : nextDose({ frequency, duration, orderedAt: orderedAt > admittedAt ? orderedAt : admittedAt, lastAt, isTimeCritical });
+    if (isStopped) continue;
+    const order = { frequency, duration, orderedAt: orderedAt > admittedAt ? orderedAt : admittedAt, isTimeCritical };
+    const afterEarlier = !lastAt && lastOf.has(key) ? nextDose({ ...order, lastAt: lastOf.get(key) }) : null;
+    const next = afterEarlier?.dueAt > order.orderedAt ? afterEarlier : nextDose({ ...order, lastAt });
     if (next) due.set(id, next);
   }
   return due;
@@ -56,7 +65,7 @@ export function dosesDue(medicines, admittedAt) {
 
 export async function getChart(user, id) {
   const stay = await findAdmission(user, id, { id: true, status: true, appointmentId: true, admittedAt: true, readingsEvery: true });
-  const [medicines, given, fluids, notes, plans, lastReading] = await Promise.all([
+  const [medicines, given, lastEntries, fluids, notes, plans, lastReading] = await Promise.all([
     prisma.prescribedMedicine.findMany({
       where: orderedFor(stay),
       select: {
@@ -72,6 +81,8 @@ export async function getChart(user, id) {
       orderBy: [{ givenAt: 'desc' }, { id: 'desc' }],
       take: ENTRIES * 3,
     }),
+    // Not from the list above: on a long stay it doesn't reach back to a medicine given once a week.
+    prisma.wardMedicine.groupBy({ by: ['prescribedId'], where: { admissionId: id, cancelledAt: null }, _max: { givenAt: true } }),
     prisma.fluidEntry.findMany({ where: { admissionId: id }, select: { ...entrySelect, kind: true, amountMl: true, measuredAt: true }, orderBy: [{ measuredAt: 'desc' }, { id: 'desc' }] }),
     prisma.nursingNote.findMany({ where: { admissionId: id }, select: { id: true, kind: true, text: true, createdAt: true, writtenBy: name }, orderBy: { id: 'desc' }, take: ENTRIES }),
     prisma.carePlan.findMany({ where: { admissionId: id }, select: planSelect, orderBy: { id: 'desc' } }),
@@ -82,8 +93,7 @@ export async function getChart(user, id) {
   const safety = await lookUp(user.hospitalId, medicines);
   const timeCritical = new Set(medicines.filter((medicine, i) => safety[i].isTimeCritical).map((medicine) => medicine.id));
   const highAlert = new Set(medicines.filter((medicine, i) => safety[i].isHighAlert).map((medicine) => medicine.id));
-  const lastAt = new Map();
-  for (const entry of given) if (!entry.cancelledAt && !lastAt.has(entry.prescribedId)) lastAt.set(entry.prescribedId, entry.givenAt);
+  const lastAt = new Map(lastEntries.map((entry) => [entry.prescribedId, entry._max.givenAt]));
   const due = isHere
     ? dosesDue(medicines.map(({ consultation, stop, ...medicine }) => ({ ...medicine, orderedAt: consultation.finishedAt, isStopped: Boolean(stop), lastAt: lastAt.get(medicine.id), isTimeCritical: timeCritical.has(medicine.id) })), stay.admittedAt)
     : new Map();
@@ -164,34 +174,55 @@ export async function recordMedicine(user, id, body) {
   const check = outcome === 'GIVEN' ? await readCheck(user, id, prescribedId, body, note) : {};
 
   return writeEntry(user, id, 'wardMedicine', body, async (tx) => {
-    const { appointmentId } = await tx.admission.findUnique({ where: { id }, select: { appointmentId: true } });
+    const { appointmentId, patient } = await tx.admission.findUnique({ where: { id }, select: { appointmentId: true, patient: { select: { diedAt: true } } } });
     const medicine = await tx.prescribedMedicine.findFirst({
       where: { id: prescribedId, ...orderedFor({ id, appointmentId }) },
-      select: { name: true, dose: true, stop: { select: { stoppedAt: true } } },
+      select: { medicineId: true, name: true, dose: true, stop: { select: { stoppedAt: true } } },
     });
     if (!medicine) throw ApiError.badRequest('This medicine was not ordered for this stay');
     const givenAt = await readTime(tx, id, body.givenAt, 'The time');
     if (outcome === 'GIVEN') {
+      if (patient.diedAt && givenAt > patient.diedAt) throw ApiError.conflict(`The patient died at ${sayMoment(patient.diedAt)}. Enter when it was given.`, { code: 'PATIENT_DIED' });
       if (medicine.stop && givenAt > medicine.stop.stoppedAt) throw ApiError.conflict(`The doctor has stopped ${medicine.name}.`, { code: 'STOPPED' });
-      const last = await tx.wardMedicine.findFirst({
-        where: { admissionId: id, prescribedId, outcome: 'GIVEN', cancelledAt: null },
-        select: { givenAt: true, recordedBy: name },
-        orderBy: { givenAt: 'desc' },
-      });
-      const minutes = last && Math.round(Math.abs(givenAt - last.givenAt) / 60_000);
-      if (last && minutes < RECENT_MINUTES && body.again !== true) {
-        throw ApiError.conflict(`${last.recordedBy.name} gave ${medicine.name} ${minutes ? `${minutes} minutes` : 'less than a minute'} from this time. Give it again?`, { code: 'GIVEN_RECENTLY' });
-      }
+      if (body.again !== true) await assertNotJustGiven(tx, id, medicine, givenAt);
     }
     return { prescribedId, outcome, dose: dose ?? (outcome === 'GIVEN' ? medicine.dose : null), note, givenAt, ...check, recordedById: user.id };
   });
 }
 
-/** Who checked this dose, if it has to be checked. Outside the transaction: a password takes a moment. */
+/** The same medicine may stand on the chart twice, ordered at the visit and again on a round: either counts. */
+async function assertNotJustGiven(tx, id, medicine, givenAt) {
+  const near = await tx.wardMedicine.findMany({
+    where: { admissionId: id, outcome: 'GIVEN', cancelledAt: null, givenAt: { gt: new Date(givenAt - RECENT_MINUTES * 60_000), lt: new Date(givenAt.getTime() + RECENT_MINUTES * 60_000) } },
+    select: { givenAt: true, recordedBy: name, prescribed: { select: { medicineId: true, name: true } } },
+  });
+  const minutesTo = (entry) => Math.round(Math.abs(givenAt - entry.givenAt) / 60_000);
+  const [last] = near
+    .filter(({ prescribed }) => (medicine.medicineId && prescribed.medicineId === medicine.medicineId) || isSameMedicine(prescribed.name, medicine.name))
+    .sort((a, b) => minutesTo(a) - minutesTo(b));
+  if (!last) return;
+  const minutes = minutesTo(last);
+  throw ApiError.conflict(`${last.recordedBy.name} gave ${last.prescribed.name} ${minutes ? `${minutes} minutes` : 'less than a minute'} from this time. Give it again?`, { code: 'GIVEN_RECENTLY' });
+}
+
+/**
+ * Before a dose counts: no allergy the doctor may not know of, unless they were asked, and
+ * who checked it, if it has to be checked. Outside the transaction: a password takes a moment.
+ */
 async function readCheck(user, id, prescribedId, body, note) {
-  const { appointmentId } = await findAdmission(user, id, { id: true, appointmentId: true });
-  const medicine = await prisma.prescribedMedicine.findFirst({ where: { id: prescribedId, ...orderedFor({ id, appointmentId }) }, select: { medicineId: true, name: true } });
-  if (!medicine || !(await lookUp(user.hospitalId, [medicine]))[0].isHighAlert) return {};
+  const { appointmentId, patientId } = await findAdmission(user, id, { id: true, appointmentId: true, patientId: true });
+  const medicine = await prisma.prescribedMedicine.findFirst({
+    where: { id: prescribedId, ...orderedFor({ id, appointmentId }) },
+    select: { medicineId: true, name: true, consultation: { select: { warnings: true } } },
+  });
+  if (!medicine) return {};
+  const [allergy] = await unansweredAllergies(user.hospitalId, patientId, [medicine]);
+  if (allergy && !saidAnyway(body, 'ALLERGY_MATCH')) {
+    const severe = allergy.level === 'STOP' ? ' That was life-threatening.' : '';
+    throw ApiError.conflict(`${allergy.text}.${severe} The doctor may not have known when ordering it: ask before you give it.`, { code: 'ALLERGY_MATCH' });
+  }
+  if (allergy && !note) throw ApiError.badRequest('Write in the note what the doctor said about the allergy');
+  if (!(await lookUp(user.hospitalId, [medicine]))[0].isHighAlert) return {};
   if (body.notChecked === true) {
     if (!note) throw ApiError.badRequest('Write in the note why nobody could check it');
     return { needsCheck: true };

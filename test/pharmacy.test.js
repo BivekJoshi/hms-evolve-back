@@ -54,6 +54,12 @@ async function newPharmacy() {
   return { admin, adminId, hospitalId, doctor, desk, pharmacist, pharmacistId, patient, add, receive, stock, available, prescribe, give, queue };
 }
 
+/** The batch a medicine has, as a delivery names it. */
+const firstBatch = async (medicineId) => {
+  const { batchNo, expiresOn } = await prisma.stockBatch.findFirst({ where: { medicineId } });
+  return { batchNo, expiresOn: expiresOn.toISOString().slice(0, 10) };
+};
+
 /** Stock that expired on the shelf: it can't be received like that, so put it there directly. */
 async function expiredStock({ hospitalId, pharmacistId }, medicineId, quantity) {
   await prisma.$transaction(async (tx) => {
@@ -118,7 +124,7 @@ test('stock: a delivery sent twice counts once, and every change leaves a record
     ['RECEIVED', 100, 100],
   ]);
 
-  for (const bad of [{ expiresOn: day(-1) }, { expiresOn: 'soon' }, { batchNo: '' }, { quantity: 0 }, { quantity: 1.5 }]) {
+  for (const bad of [{ expiresOn: day(-1) }, { expiresOn: 'soon' }, { batchNo: '' }, { quantity: 0 }, { quantity: 1.5 }, { medicineId: 1e15 }]) {
     assert.equal((await receive(medicine.id, 5, bad)).status, 400, JSON.stringify(bad));
   }
   assert.equal(await available(medicine.id), 100);
@@ -265,6 +271,50 @@ test('at the same moment: the last box is sold once, a prescription is filled on
   assert.ok(pharmacist);
 });
 
+test('a sale, a delivery and a return of the same medicine never wait for each other in a circle', async () => {
+  const { hospitalId, pharmacist, stock, receive, give, available } = await newPharmacy();
+  /** Hold a row, start each of `calls` once the one before it is stuck, then let go: the unluckiest order there is. */
+  const inTurn = async (lock, ...calls) => {
+    const stuck = async (many) => {
+      const [{ n }] = await prisma.$queryRaw`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+      if (n < many) await new Promise((resolve) => setTimeout(resolve, 20)).then(() => stuck(many));
+    };
+    const started = [];
+    await prisma.$transaction(async (tx) => {
+      await lock(tx);
+      for (const call of calls) await stuck(started.push(call()));
+    });
+    return Promise.all(started);
+  };
+
+  // Both need a number: the delivery asks for its own first, then the sale.
+  const medicine = await stock(10, { saleRule: 'ANYONE' });
+  const old = await firstBatch(medicine.id);
+  const { supplier } = await pharmacist.post('/hospital/purchasing/suppliers', { name: 'Himal Pharma' });
+  const delivered = await inTurn(
+    (tx) => tx.$queryRaw`SELECT id FROM hospitals WHERE id = ${hospitalId} FOR NO KEY UPDATE`,
+    () => pharmacist.post('/hospital/purchasing/deliveries', { supplierId: supplier.id, requestKey: key(), lines: [{ medicineId: medicine.id, ...old, quantity: 25, unitCost: 2 }] }),
+    () => give([{ medicineId: medicine.id, quantity: 3 }]),
+  );
+  assert.deepEqual(statuses(delivered), [201, 201], JSON.stringify(delivered.map(({ message }) => message)));
+  assert.equal(await available(medicine.id), 32);
+
+  // Two batches, and the one that came first expires last.
+  const two = await stock(0, { saleRule: 'ANYONE' });
+  await receive(two.id, 10, { batchNo: 'LAST', expiresOn: day(400) });
+  await receive(two.id, 10, { batchNo: 'SOON', expiresOn: day(100) });
+  const { bill } = await give([{ medicineId: two.id, quantity: 15 }]);
+  const { id: last } = await prisma.stockBatch.findFirst({ where: { medicineId: two.id, batchNo: 'LAST' } });
+  await receive(two.id, 5, { batchNo: 'SOON', expiresOn: day(100) });
+  const returned = await inTurn(
+    (tx) => tx.$queryRaw`SELECT id FROM stock_batches WHERE id = ${last} FOR UPDATE`,
+    () => pharmacist.post(`/hospital/pharmacy/bills/${bill.id}/return`, { reason: 'Not needed', method: 'CASH', backToStock: true }),
+    () => give([{ medicineId: two.id, quantity: 9 }]),
+  );
+  assert.deepEqual(statuses(returned), [200, 201], JSON.stringify(returned.map(({ message }) => message)));
+  assert.equal(await available(two.id), 16);
+});
+
 test('returns: refunded once, back on the shelf only if fit, and the prescription opens again', async () => {
   const { admin, pharmacist, desk, stock, give, prescribe, available, queue } = await newPharmacy();
   const medicine = await stock(20);
@@ -306,6 +356,12 @@ test('privacy: the pharmacy sees medicines but no notes; everyone else sees amou
   // Found again later by the patient, on any day.
   assert.deepEqual((await queue(`?search=${encodeURIComponent(patient.name.toLowerCase())}`)).map((row) => row.id), [id]);
   assert.equal((await queue(`?day=${day(-1)}`)).length, 0);
+  // However the name or number is typed, as at the front desk.
+  const inNepali = String(patient.patientNo).replace(/\d/g, (digit) => String.fromCodePoint(0x0966 + Number(digit)));
+  for (const search of [patient.name.split(' ').reverse().join('  '), `No. ${patient.patientNo}`, inNepali]) {
+    assert.deepEqual((await queue(`?search=${encodeURIComponent(search)}`)).map((row) => row.id), [id], search);
+  }
+  assert.equal((await queue('?search=%25')).length, 0, 'a % is not everybody');
 
   const other = await newPharmacy();
   assert.equal((await other.pharmacist.get(`/hospital/pharmacy/prescriptions/${id}`)).status, 404);

@@ -1,6 +1,7 @@
 import { endPlan, listCarePlans, startPlan, writePlanEntry } from '../../services/hospital/carePlan.service.js';
 import { listDoses, listPrescribed, stopPrescribed } from '../../services/hospital/patientMedicine.service.js';
 import { listNotes, writeNote } from '../../services/hospital/patientNote.service.js';
+import { readDiets, setDiet } from '../../services/hospital/diet.service.js';
 import { labTests, listBillsOf, listStays, scans } from '../../services/hospital/patientOrder.service.js';
 import { correctReadings, listReadings, takeReadings } from '../../services/hospital/patientReadings.service.js';
 import { readTimeline } from '../../services/hospital/patientTimeline.service.js';
@@ -54,6 +55,10 @@ const withScans = answer(scans.list);
 export const getScans = show(scans.list);
 export const postScans = withScans(201, 'Ordered', scans.order);
 export const dropScans = withScans(200, 'Order cancelled', scans.cancel, 'orderId');
+
+export const getDiets = show(readDiets);
+/** POST …/diet — `{ diet, other, note, foodAllergyIds }` */
+export const postDiet = answer(readDiets)(201, 'Diet saved', setDiet);
 
 export const getStays = show(listStays);
 export const getBillsOf = show(listBillsOf);

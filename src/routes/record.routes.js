@@ -36,10 +36,13 @@ import {
   stopWarning,
   takeBackConsent,
 } from '../controllers/hospital/patientRecord.controller.js';
+import * as blood from '../controllers/hospital/blood.controller.js';
 import * as chart from '../controllers/hospital/patientChart.controller.js';
+import * as maternity from '../controllers/hospital/maternity.controller.js';
 import { getPatientTasks } from '../controllers/hospital/task.controller.js';
 import { requirePermission } from '../middleware/auth.js';
 import { idParam } from '../middleware/idParam.js';
+import { witnessLimiter } from '../middleware/rateLimit.js';
 import { receiveDocument } from '../middleware/upload.js';
 
 /**
@@ -47,7 +50,7 @@ import { receiveDocument } from '../middleware/upload.js';
  * patients a person may open is decided in patientAccess.service.js.
  */
 const router = Router();
-for (const name of ['patientId', 'contactId', 'paperId', 'allergyId', 'vaccinationId', 'warningId', 'consentId', 'woundId', 'checkId', 'problemId', 'referralId', 'elsewhereId', 'vitalsId', 'planId', 'prescribedId', 'orderId']) {
+for (const name of ['patientId', 'contactId', 'paperId', 'allergyId', 'vaccinationId', 'warningId', 'consentId', 'woundId', 'checkId', 'problemId', 'referralId', 'elsewhereId', 'vitalsId', 'planId', 'prescribedId', 'orderId', 'bloodRequestId', 'matchId', 'pregnancyId', 'pregnancyCheckId', 'labourReadingId', 'birthId', 'babyId', 'certificateId']) {
   router.param(name, idParam);
 }
 
@@ -69,6 +72,7 @@ router.get('/:patientId/papers/:paperId', getPaper);
 router.delete('/:patientId/papers/:paperId', deletePaper);
 router.get('/:patientId/timeline', chart.getTimeline);
 router.get('/:patientId/stays', requirePermission('admission:view'), chart.getStays);
+router.get('/:patientId/certificates', maternity.getCertificatesOf); // of most of them the desk sees only that they exist
 router.get('/:patientId/bills', requirePermission('bill:view'), chart.getBillsOf);
 
 // Nurses and doctors
@@ -99,6 +103,24 @@ router.get('/:patientId/notes', bedside, chart.getNotes);
 router.post('/:patientId/notes', bedside, chart.postNote);
 router.get('/:patientId/medicines', bedside, chart.getPrescribed);
 router.get('/:patientId/doses', bedside, chart.getDoses);
+router.get('/:patientId/diet', bedside, chart.getDiets);
+router.post('/:patientId/diet', bedside, chart.postDiet);
+
+// Pregnancy and birth: nurses and doctors
+router.get('/:patientId/maternity', bedside, maternity.getMaternity);
+router.post('/:patientId/maternity', bedside, maternity.postPregnancy);
+router.post('/:patientId/maternity/:pregnancyId/facts', bedside, maternity.postFacts);
+router.post('/:patientId/maternity/:pregnancyId/checks', bedside, maternity.postCheck);
+router.post('/:patientId/maternity/:pregnancyId/checks/:pregnancyCheckId/cancel', bedside, maternity.dropCheck);
+router.post('/:patientId/maternity/:pregnancyId/labour', bedside, maternity.postLabour);
+router.post('/:patientId/maternity/:pregnancyId/labour/:labourReadingId/cancel', bedside, maternity.dropLabour);
+router.post('/:patientId/maternity/:pregnancyId/births', bedside, maternity.postBirth);
+router.post('/:patientId/maternity/:pregnancyId/births/:birthId/correct', bedside, maternity.fixBirth);
+router.post('/:patientId/maternity/:pregnancyId/births/:birthId/cancel', bedside, maternity.dropBirth);
+router.post('/:patientId/maternity/:pregnancyId/end', bedside, maternity.finishPregnancy);
+router.post('/:patientId/maternity/:pregnancyId/reopen', bedside, maternity.goOn);
+router.post('/:patientId/babies/:babyId/register', bedside, maternity.postBabyPatient);
+router.post('/:patientId/babies/:babyId/notes', bedside, maternity.postBabyNote);
 
 // Doctors
 const doctorOnly = requirePermission('consultation:write');
@@ -110,6 +132,8 @@ router.post('/:patientId/death/cancel', doctorOnly, dropDeath);
 router.post('/:patientId/referrals', doctorOnly, postReferral);
 router.post('/:patientId/referrals/:referralId/answer', doctorOnly, replyToReferral);
 router.post('/:patientId/referrals/:referralId/cancel', doctorOnly, stopReferral);
+router.post('/:patientId/certificates', doctorOnly, maternity.postCertificate);
+router.post('/:patientId/certificates/:certificateId/cancel', doctorOnly, maternity.dropCertificate);
 router.post('/:patientId/medicines/:prescribedId/stop', doctorOnly, chart.stopMedicine);
 router.get('/:patientId/lab-orders', doctorOnly, chart.getTests);
 router.post('/:patientId/lab-orders', doctorOnly, chart.postTests);
@@ -117,5 +141,19 @@ router.post('/:patientId/lab-orders/:orderId/cancel', doctorOnly, chart.dropTest
 router.get('/:patientId/imaging-orders', doctorOnly, chart.getScans);
 router.post('/:patientId/imaging-orders', doctorOnly, chart.postScans);
 router.post('/:patientId/imaging-orders/:orderId/cancel', doctorOnly, chart.dropScans);
+
+// Blood: doctors ask, nurses and doctors give
+const givesBlood = requirePermission('blood:give');
+const asksForBlood = requirePermission('blood:ask');
+router.get('/:patientId/blood', givesBlood, blood.getBlood);
+router.post('/:patientId/blood/requests', asksForBlood, blood.askForBlood);
+router.get('/:patientId/blood/requests/:bloodRequestId/units', asksForBlood, blood.getFitting);
+router.post('/:patientId/blood/requests/:bloodRequestId/decisions', asksForBlood, blood.decide);
+router.post('/:patientId/blood/requests/:bloodRequestId/release', asksForBlood, blood.takeAtOnce);
+router.post('/:patientId/blood/requests/:bloodRequestId/cancel', asksForBlood, blood.cancelAsked);
+router.post('/:patientId/blood/units/:matchId/start', givesBlood, witnessLimiter, blood.startBlood);
+router.post('/:patientId/blood/units/:matchId/readings', givesBlood, blood.readDuring);
+router.post('/:patientId/blood/units/:matchId/end', givesBlood, blood.endBlood);
+router.post('/:patientId/blood/units/:matchId/reaction', givesBlood, blood.reportReaction);
 
 export default router;

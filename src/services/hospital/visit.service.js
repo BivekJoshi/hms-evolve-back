@@ -7,6 +7,7 @@ import { findAppointment } from './appointment.service.js';
 import { readForDoctor as readImaging } from './imagingOrder.service.js';
 import { readLetterhead } from './letterhead.service.js';
 import { orderSelect, toOrder } from './labOrder.service.js';
+import { readOpenPregnancy } from './maternityView.service.js';
 import { readAlerts } from './patientAlerts.service.js';
 import { whereNow } from './stayAccount.service.js';
 
@@ -95,13 +96,19 @@ async function readNotes(hospitalId, { id, patient }) {
   return { consultation: consultation && toConsultation(consultation), ...history, labOrders: labOrders.map((order) => toOrder(order, 'lab')), imagingOrders };
 }
 
+/** Its readings, with those of the triage before a doctor took an emergency patient. */
+function ofVisit(appointmentId) {
+  const triaged = { emergencyTriage: { visit: { appointmentId } } };
+  return { OR: [{ appointmentId }, triaged, { corrects: triaged }] };
+}
+
 export async function openVisit(user, appointmentId) {
   const { hospitalId } = user;
   const appointment = await findVisit(user, appointmentId);
   const writesNotes = permissionsOf(user.role).includes('consultation:write');
 
-  const [vitals, allergies, alerts, admission, doctor, hospital, notes] = await Promise.all([
-    prisma.vitalSigns.findMany({ where: { hospitalId, appointmentId, ...readingsThatCount }, select: vitalsSelect, orderBy: latestReadingFirst }),
+  const [vitals, allergies, alerts, admission, doctor, hospital, notes, pregnancy] = await Promise.all([
+    prisma.vitalSigns.findMany({ where: { hospitalId, ...ofVisit(appointmentId), ...readingsThatCount }, select: vitalsSelect, orderBy: latestReadingFirst }),
     readAllergies(appointment.patient.id),
     readAlerts(user, appointment.patient.id),
     prisma.admission.findFirst({
@@ -111,6 +118,7 @@ export async function openVisit(user, appointmentId) {
     prisma.doctorProfile.findUnique({ where: { userId: appointment.doctor.id }, select: { qualification: true, registrationNo: true } }),
     readLetterhead(hospitalId),
     writesNotes ? readNotes(hospitalId, appointment) : null,
+    readOpenPregnancy(appointment.patient.id),
   ]);
 
   return {
@@ -119,6 +127,7 @@ export async function openVisit(user, appointmentId) {
     vitals: vitals.map(toVitals),
     ...allergies,
     alerts,
+    pregnancy,
     // The patient's stay, or that a bed has been asked for.
     admission: admission && whereNow([admission]),
     ...notes,

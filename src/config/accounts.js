@@ -12,6 +12,7 @@ export const ACCOUNTS = [
   { code: '1030', name: 'Card payments on the way to the bank', type: 'ASSET', role: 'CARD', isMoney: true },
   { code: '1040', name: 'Online payments on the way to the bank', type: 'ASSET', role: 'ONLINE', isMoney: true },
   { code: '1200', name: 'Medicines in stock', type: 'ASSET', role: 'STOCK' },
+  { code: '1210', name: 'General store', type: 'ASSET', role: 'STORE' },
   { code: '1500', name: 'Equipment and furniture', type: 'ASSET' },
   { code: '2010', name: 'Owed to suppliers', type: 'LIABILITY', role: 'SUPPLIERS' },
   { code: '2020', name: "Patients' deposits", type: 'LIABILITY', role: 'DEPOSITS' },
@@ -33,6 +34,8 @@ export const ACCOUNTS = [
   { code: '4900', name: 'Other income', type: 'INCOME' },
   { code: '5010', name: 'Cost of medicines given out', type: 'EXPENSE', role: 'MEDICINE_COST' },
   { code: '5020', name: 'Medicines expired, lost or corrected', type: 'EXPENSE', role: 'STOCK_LOSS' },
+  { code: '5030', name: 'Store goods used', type: 'EXPENSE', role: 'STORE_USED' },
+  { code: '5040', name: 'Store goods lost, thrown away or corrected', type: 'EXPENSE', role: 'STORE_LOSS' },
   { code: '5100', name: 'Salaries', type: 'EXPENSE', role: 'SALARIES' },
   { code: '5200', name: 'Rent', type: 'EXPENSE' },
   { code: '5210', name: 'Electricity and water', type: 'EXPENSE' },
@@ -46,5 +49,5 @@ export const ACCOUNTS = [
   { code: '5900', name: 'Other expenses', type: 'EXPENSE' },
 ];
 
-const FOLLOWED = ['STOCK', 'SUPPLIERS', 'DEPOSITS', 'SALARIES_OWED'];
+const FOLLOWED = ['STOCK', 'STORE', 'SUPPLIERS', 'DEPOSITS', 'SALARIES_OWED'];
 export const isFollowed = ({ role }) => FOLLOWED.includes(role);

@@ -1,10 +1,11 @@
 import { permissionsOf } from '../../config/permissions.js';
 import prisma from '../../lib/prisma.js';
-import { consultationSelect, latestReadingFirst, patientSelect, readingsThatCount, vitalsSelect } from '../../lib/selects.js';
+import { consultationSelect, latestReadingFirst, patientSelect, readingsThatCount, vitalsSelect, workDoctorSelect } from '../../lib/selects.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { calculateBill } from '../../utils/billMath.js';
 import { isId } from '../../utils/readBody.js';
 import { hideNames } from './bill.service.js';
+import { owedBeforeStay } from './emergencyBill.service.js';
 import { depositColumns, toDeposit } from './deposit.service.js';
 import { readForDoctor as readImaging } from './imagingOrder.service.js';
 import { orderSelect, toOrder } from './labOrder.service.js';
@@ -16,6 +17,7 @@ import { nurseSelect, toHomeDay, toNurse } from './stayPlan.service.js';
 import { listTaxRules } from './taxRule.service.js';
 import { readAlerts } from './patientAlerts.service.js';
 import { readAllergies, readHistory, toConsultation, toVitals } from './visit.service.js';
+import { toWorkDoctor } from './workDoctor.service.js';
 
 /**
  * A hospital stay as each person may see it, read in one request.
@@ -30,15 +32,24 @@ import { readAllergies, readHistory, toConsultation, toVitals } from './visit.se
 
 const LAB_LENGTH = 50;
 
+/** For a doctor: tests and scans they asked for, whose answer they still have to read. */
+export const askedBy = (user) => {
+  const some = { orderedById: user.id, status: { not: 'CANCELLED' } };
+  // Blood that was given can turn out unsafe long after: whoever asked for it is told, and has to see for whom.
+  const blood = { requestedById: user.id, OR: [{ status: { not: 'CANCELLED' } }, { matches: { some: { transfusion: { isNot: null } } } }] };
+  return [{ labOrders: { some } }, { imagingOrders: { some } }, { bloodRequests: { some: blood } }];
+};
+
 /**
  * Doctors can open anyone who is in the hospital now, because whoever is on duty
- * looks after them; once discharged, only patients they treated.
+ * looks after them; once discharged, only patients they treated or ordered something
+ * for. `asked: false` leaves the last out, for a search that looks at orders itself.
  */
-export function staysOf(user) {
+export function staysOf(user, { asked = true } = {}) {
   const allowed = permissionsOf(user.role);
   const here = { status: 'ADMITTED' };
   if (allowed.includes('consultation:write')) {
-    return { hospitalId: user.hospitalId, OR: [here, { doctorId: user.id }, { consultations: { some: { doctorId: user.id } } }] };
+    return { hospitalId: user.hospitalId, OR: [here, { doctorId: user.id }, { consultations: { some: { doctorId: user.id } } }, ...(asked ? askedBy(user) : [])] };
   }
   if (allowed.includes('vitals:record')) return { hospitalId: user.hospitalId, ...here };
   if (allowed.includes('pharmacy:dispense')) return { hospitalId: user.hospitalId, OR: [here, { status: 'DISCHARGED', paidBillId: null }] };
@@ -168,17 +179,19 @@ async function readCharges(user, admissionId) {
       cancelledAt: true,
       cancelReason: true,
       createdBy: { select: { name: true } },
+      ...workDoctorSelect,
     },
     orderBy: { id: 'desc' },
   });
-  return hideNames(user, charges.map(({ createdBy, ...charge }) => ({ ...charge, unitPrice: Number(charge.unitPrice), createdBy: createdBy.name })));
+  return hideNames(user, charges.map(({ createdBy, ...charge }) => ({ ...toWorkDoctor(charge), unitPrice: Number(charge.unitPrice), createdBy: createdBy.name })));
 }
 
 /** What the final bill would be now, as the payment form needs it. */
 function readAccount(user, admission, taxRules) {
   const lines = accountLines(admission);
   const { total, taxes, subtotal } = calculateBill(lines, taxRules);
-  return { lines: hideNames(user, lines, { merge: true }), subtotal, taxes, total, taxRules };
+  const shown = lines.map(({ surgeryId, orderStudyId, carriedOutById, ...line }) => line);
+  return { lines: hideNames(user, shown, { merge: true }), subtotal, taxes, total, taxRules };
 }
 
 /** A doctor's note as the nurses need it: the medicines and instructions, not the findings. */
@@ -231,11 +244,12 @@ export async function openAdmission(user, id) {
   if (allowed.includes('vitals:record')) readMedical = readCare(user, stay);
   else if (isPharmacist) readMedical = readAllergies(stay.patient.id);
 
-  const [charges, account, care, leaving] = await Promise.all([
+  const [charges, account, care, leaving, emergencyDue] = await Promise.all([
     worksWithCharges ? readCharges(user, id) : undefined,
     canSeeMoney ? readAccount(user, stay, taxRules) : undefined,
     readMedical ?? undefined,
-    readLeaving(stay),
+    readLeaving(user, stay),
+    canSeeMoney ? owedBeforeStay(user, id) : undefined,
   ]);
   return {
     ...toAdmission(stay, { canSeeMoney, taxRules }),
@@ -246,5 +260,6 @@ export async function openAdmission(user, id) {
     account,
     care,
     leaving,
+    emergencyDue,
   };
 }

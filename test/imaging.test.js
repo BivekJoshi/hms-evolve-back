@@ -69,6 +69,33 @@ test('from order to report: paid first, then pictures, then the report reaches t
   assert.equal((await doctor.me.get(visit)).appointment.imaging, 'READY');
 });
 
+test('the next picture need not wait for the report of the last one', async () => {
+  const { doctor, visit, chest, order, payFor, take } = await newRadiology();
+  const { id, studies } = await order([chest.id]);
+  await payFor(id, 500);
+  await take(id, studies[0].id);
+  const again = (more) => doctor.me.post(`${visit}/imaging-orders`, { studyIds: [chest.id], ...more });
+  const refused = await again();
+  assert.equal(refused.code, 'ALREADY_ORDERED');
+  assert.match(refused.message, /Chest X-ray \(.+, waiting for the report\)\.$/);
+  assert.deepEqual((await again({ anyway: ['ALREADY_ORDERED'] })).visit.imagingOrders.map((row) => row.status), ['UNPAID', 'TAKEN']);
+});
+
+test('the lists: urgent pictures first, but to pay the latest first', async () => {
+  const { desk, radiology, doctor, chest, payFor } = await newRadiology();
+  const ids = [];
+  for (const isUrgent of [false, true, false]) {
+    const { id: patientId } = await newPatient(desk);
+    const { appointment } = await desk.post('/hospital/appointments/walk-in', { ...HERE, patientId, doctorId: doctor.id });
+    const { visit } = await doctor.me.post(`/hospital/appointments/${appointment.id}/imaging-orders`, { studyIds: [chest.id], isUrgent });
+    ids.push(visit.imagingOrders[0].id);
+  }
+  const list = async (status) => (await radiology.get(`/hospital/imaging/orders?status=${status}`)).rows.map((row) => row.id);
+  assert.deepEqual(await list('UNPAID'), [ids[2], ids[1], ids[0]]);
+  for (const id of ids) await payFor(id, 500);
+  assert.deepEqual(await list('WAITING'), [ids[1], ids[0], ids[2]]);
+});
+
 test('a report is corrected with a reason, and the first one stays on record', async () => {
   const { chest, order, payFor, take, report } = await newRadiology();
   const { id, studies: [{ id: studyId }] } = await order([chest.id]);
@@ -85,7 +112,7 @@ test('a report is corrected with a reason, and the first one stays on record', a
 });
 
 test('money: taxed by its own rule, paid once, refunded before the pictures or after the report', async () => {
-  const { admin, desk, radiology, chest, order, payFor, take, report, path } = await newRadiology();
+  const { admin, desk, radiology, chest, belly, order, payFor, take, report, path } = await newRadiology();
   await admin.post('/hospital/tax-rules', { name: 'Scan tax', ratePercent: 10, appliesTo: 'IMAGING' });
   const { id, studies, amountDue } = await order([chest.id]);
   assert.equal(amountDue, 550);
@@ -98,6 +125,11 @@ test('money: taxed by its own rule, paid once, refunded before the pictures or a
   assert.equal((await refund(twice[0].bill.id)).status, 200);
   assert.equal((await radiology.get(path(id))).order.status, 'UNPAID');
   const { bill } = await payFor(id, 550);
+  const other = await order([belly.id]);
+  const paid = await payFor(other.id, other.amountDue);
+  assert.equal((await desk.post(`${path(other.id)}/cancel`)).status, 200);
+  assert.deepEqual((await admin.get('/hospital/notifications')).rows.filter((notice) => notice.page === 'BILL').map((notice) => notice.targetId), [paid.bill.id]);
+  assert.equal((await refund(paid.bill.id)).status, 200);
   await take(id, studies[0].id);
   assert.equal((await refund(bill.id)).code, 'RADIOLOGY_WORKING');
   await report(id, studies[0].id);

@@ -2,6 +2,7 @@ import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { fromDateColumn } from '../../utils/localTime.js';
 import { readFlag, readPrice, readText, readWholeNumber } from '../../utils/readBody.js';
+import { bedState, OPEN_TASK } from './cleaning.service.js';
 
 /**
  * Wards and their beds, with who is in them. A short list, so it isn't paged, and
@@ -25,6 +26,7 @@ export async function listWards(user) {
           id: true,
           name: true,
           isActive: true,
+          cleaningTasks: { where: OPEN_TASK, select: { status: true }, take: 1 },
           stays: {
             where: { endedAt: null },
             select: { admission: { select: { id: true, readyAt: true, homeOn: true, patient: { select: { name: true, gender: true } } } } },
@@ -39,8 +41,9 @@ export async function listWards(user) {
     ...ward,
     dailyPrice: Number(ward.dailyPrice),
     deposit: Number(ward.deposit),
-    beds: ward.beds.map(({ stays: [stay], ...bed }) => ({
+    beds: ward.beds.map(({ stays: [stay], cleaningTasks: [cleaning], ...bed }) => ({
       ...bed,
+      cleaning: bedState(cleaning),
       patient: stay
         ? { admissionId: stay.admission.id, name: stay.admission.patient.name, gender: stay.admission.patient.gender, isReady: Boolean(stay.admission.readyAt), homeOn: fromDateColumn(stay.admission.homeOn) }
         : null,

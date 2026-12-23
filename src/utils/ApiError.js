@@ -21,8 +21,8 @@ export class ApiError extends Error {
   static forbidden(message = 'Forbidden', details) {
     return new ApiError(403, message, details);
   }
-  static notFound(message = 'Resource not found') {
-    return new ApiError(404, message);
+  static notFound(message = 'Resource not found', details) {
+    return new ApiError(404, message, details);
   }
   static conflict(message = 'Conflict', details) {
     return new ApiError(409, message, details);

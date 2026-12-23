@@ -226,7 +226,7 @@ export async function sendSamples(user, id, body) {
   });
   if (samples.length !== ids.length) throw ApiError.conflict('A sample is already with the lab, or was crossed out.', { code: 'CHANGED_ELSEWHERE' });
   const note = `Operation ${surgeryNo}: ${samples.map((sample) => sample.name).join(', ')}`.slice(0, 255);
-  const labOrderId = await createLabOrder(user, { patientId: admission.patientId, admissionId }, { testIds: body.testIds, isUrgent: body.isUrgent, note });
+  const labOrderId = await createLabOrder(user, { patientId: admission.patientId, admissionId, isTaken: true }, { testIds: body.testIds, isUrgent: body.isUrgent, anyway: body.anyway, note });
   await prisma.surgerySample.updateMany({ where: { surgeryId: id, id: { in: ids }, labOrderId: null, removedAt: null }, data: { labOrderId } });
   return getSurgery(user, id);
 }

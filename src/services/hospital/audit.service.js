@@ -1,9 +1,11 @@
-import { keepsDetails, NOT_WRITTEN, ONE_ENTRY_MINUTES, OPENINGS, OTHER_WORDS, RECORD_OPENED, REPEATING } from '../../config/audit.js';
+import { isNameless, keepsDetails, namelessWords, NOT_WRITTEN, ONE_ENTRY_MINUTES, OPENINGS, OTHER_WORDS, RECORD_OPENED, RECORD_WRITTEN, REPEATING, tellsTooMuch } from '../../config/audit.js';
 import prisma from '../../lib/prisma.js';
 import { betweenDays, isDay, localDay } from '../../utils/localTime.js';
 import { paginate } from '../../utils/pagination.js';
 import { moveDay } from '../../utils/payMath.js';
 import { isId } from '../../utils/readBody.js';
+import { isMarkedNo } from '../../utils/search.js';
+import { searchPatients } from './patient.service.js';
 
 /** Who signed in, who changed what, and who opened which patient's record. Entries are only ever added. */
 
@@ -32,7 +34,7 @@ export async function writeSignIn({ userId, hospital, kind, text, ip }) {
 const objectsIn = (answer) => Object.values(answer ?? {}).filter((value) => value && typeof value === 'object' && !Array.isArray(value));
 
 /** Records in an address that belong to one patient. */
-const OF_A_PATIENT = { admissionId: 'admission', appointmentId: 'appointment', orderId: 'labOrder', criticalId: 'criticalResult', imagingOrderId: 'imagingOrder', billId: 'bill', consultationId: 'consultation', taskId: 'staffTask' };
+const OF_A_PATIENT = { admissionId: 'admission', appointmentId: 'appointment', orderId: 'labOrder', criticalId: 'criticalResult', imagingOrderId: 'imagingOrder', billId: 'bill', consultationId: 'consultation', taskId: 'staffTask', emergencyId: 'emergencyVisit', tripId: 'ambulanceTrip', certificateId: 'certificate', packageSaleId: 'packageSale' };
 
 /** The patient a request was about: named in its address, or else in the answer (`{ patient }`, `{ bill: { patient } }`). */
 async function patientOf(params, answer) {
@@ -44,7 +46,7 @@ async function patientOf(params, answer) {
 }
 
 /** The name of the price, person or ward that was changed. */
-const nameIn = (answer) => objectsIn(answer).map((value) => value.name ?? value.title).find((name) => typeof name === 'string') ?? null;
+const nameIn = (answer) => objectsIn(answer).map((value) => value.name ?? value.title ?? value.plateNo).find((name) => typeof name === 'string') ?? null;
 
 function detailsOf(path, body) {
   if (!keepsDetails(path) || !body) return undefined;
@@ -52,26 +54,42 @@ function detailsOf(path, body) {
   return Object.keys(kept).length && JSON.stringify(kept).length <= MAX_DETAILS ? kept : undefined;
 }
 
-/** A request that went through. `path` is as in the router ("/services/:serviceId"), `address` as it was sent. */
-export async function writeRequest({ user, method, path, address, params, body, answer, ip }) {
+/**
+ * A request that went through. `path` is as in the router ("/services/:serviceId"), `address`
+ * as it was sent. `about` is what a controller says itself (`res.locals.auditedAs`): the
+ * `text`, and the `patientId` if that is not the one in the address.
+ */
+export async function writeRequest({ user, method, path, address, params, body, answer, ip, about }) {
   const route = `${method} ${path}`;
   const isReading = method === 'GET';
   if (NOT_WRITTEN.includes(route) || (isReading && !OPENINGS[route])) return;
-  const patientId = await patientOf(params, answer);
+  const nameless = isNameless(path);
+  const patientId = nameless ? null : (about?.patientId ?? (await patientOf(params, answer)));
+  const subject = nameless ? `Donor ${answer?.donor?.donorNo ?? params.donorId}` : nameIn(answer)?.slice(0, 255);
+  const isNeutral = tellsTooMuch(path);
   await write({
     hospitalId: user.hospitalId,
     userId: user.id,
     kind: isReading ? 'OPENED' : 'CHANGED',
-    text: (OPENINGS[route] ?? OTHER_WORDS[route] ?? answer?.message ?? route).slice(0, 255),
-    subject: patientId ? null : (nameIn(answer)?.slice(0, 255) ?? null),
+    text: (about?.text ?? namelessWords(method, path) ?? OPENINGS[route] ?? (isNeutral ? RECORD_WRITTEN : OTHER_WORDS[route]) ?? answer?.message ?? route).slice(0, 255),
+    subject: patientId ? null : (subject ?? null),
     patientId,
-    address: `${method} ${address}`.slice(0, 255),
+    address: `${method} ${isNeutral ? `/records/${patientId}` : address}`.slice(0, 255),
     details: isReading ? undefined : detailsOf(path, body),
     ip,
   });
 }
 
 const KINDS = ['SIGNED_IN', 'SIGN_IN_FAILED', 'OPENED', 'CHANGED'];
+
+/** A patient and the records that were joined to theirs: who opened those opened this patient's. */
+async function withJoined(hospitalId, patientId) {
+  const ids = [patientId];
+  for (let next = ids; next.length; ids.push(...next)) {
+    next = (await prisma.patient.findMany({ where: { hospitalId, joinedToId: { in: next }, id: { notIn: ids } }, select: { id: true } })).map(({ id }) => id);
+  }
+  return ids;
+}
 
 /** One period of the log, newest first. The last week unless days are given. */
 export async function listAudit(user, query) {
@@ -85,9 +103,9 @@ export async function listAudit(user, query) {
     hospitalId: user.hospitalId,
     createdAt: betweenDays(from, to),
     userId: id(query.userId),
-    patientId: id(query.patientId),
+    ...(id(query.patientId) ? { patientId: { in: await withJoined(user.hospitalId, id(query.patientId)) } } : {}),
     ...(KINDS.includes(query.kind) ? { kind: query.kind } : {}),
-    ...(search ? { OR: [{ text: contains }, { subject: contains }, { patient: { name: contains } }, { user: { name: contains } }] } : {}),
+    ...(search ? { OR: [{ text: contains }, { subject: contains }, { patient: { name: contains } }, ...(isMarkedNo(search) ? [{ patient: searchPatients({ search }) }] : []), { user: { name: contains } }] } : {}),
   };
   const page = await paginate(query, {
     count: () => prisma.auditEntry.count({ where }),

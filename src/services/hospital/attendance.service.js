@@ -1,9 +1,11 @@
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { betweenDays, isDay, localDay } from '../../utils/localTime.js';
+import { countDays, leaveDaysWithin, moveDay } from '../../utils/payMath.js';
 import { readId, readMoment, readText, readWholeNumber } from '../../utils/readBody.js';
 import { approvedLeaveDuring } from './leave.service.js';
-import { readShifts, rosterPeople } from './roster.service.js';
+import { readPeriod } from './report.service.js';
+import { peopleSelect, readShifts, rosterPeople, toPerson } from './roster.service.js';
 import { keepReport, readReport } from './workReport.service.js';
 
 /** When people came and went, and their breaks. An entry belongs to the day they came. */
@@ -13,6 +15,8 @@ const HOUR = 60 * MINUTE;
 /** Someone who came longer ago than this forgot to press the button when they left. */
 const FORGOTTEN_AFTER = 18 * HOUR;
 const LONGEST = 24 * HOUR;
+/** Coming this long after the shift began is late. */
+const LATE_AFTER = 15 * MINUTE;
 
 const entrySelect = {
   id: true, userId: true, cameAt: true, leftAt: true, note: true, enteredById: true, breakMinutes: true,
@@ -125,6 +129,77 @@ export async function getDay(hospitalId, query) {
   };
 }
 
+/** What someone's entries come to. One nobody closed is a day, but no hours: when they left is not known. */
+function countUp(entries) {
+  const hours = entries.reduce((sum, entry) => sum + (entry.leftAt ? timesOf(entry).worked : 0), 0) / HOUR;
+  return { daysWorked: new Set(entries.map((entry) => localDay(entry.cameAt))).size, hoursWorked: Math.round(hours * 100) / 100, openEntries: entries.filter((entry) => !entry.leftAt).length };
+}
+
+/** Rows of several people over several days, found again by person and day. */
+function byDay(rows, startsAt) {
+  const groups = new Map();
+  for (const row of rows) {
+    const key = `${row.userId} ${localDay(row[startsAt])}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  return (person, day) => groups.get(`${person.id} ${day}`) ?? [];
+}
+
+/**
+ * The sheet of a period: for each person how often they came, came late, stayed away from a
+ * planned shift and were on leave. `marks` says the same day by day, null where nothing is
+ * known. Days and hours are counted as the payroll counts them.
+ */
+export async function getSheet(hospitalId, query) {
+  const { from, to } = readPeriod(query);
+  const now = new Date();
+  const [shifts, entries, leaves] = await Promise.all([
+    readShifts({ hospitalId, startsAt: betweenDays(from, to) }),
+    entriesDuring({ hospitalId }, from, to),
+    approvedLeaveDuring(hospitalId, from, to),
+  ]);
+  const people = await prisma.user.findMany({
+    where: { hospitalId, OR: [{ isActive: true }, { id: { in: [...new Set(entries.map((entry) => entry.userId))] } }] },
+    select: peopleSelect,
+    orderBy: [{ role: 'asc' }, { name: 'asc' }, { id: 'asc' }],
+  });
+  const days = Array.from({ length: countDays(from, to) }, (_, index) => moveDay(from, index));
+  const [shiftsOn, entriesOn] = [byDay(shifts, 'startsAt'), byDay(entries, 'cameAt')];
+
+  const sheetOf = (person) => {
+    const away = leaves.filter((leave) => leave.userId === person.id);
+    const marks = days.map((day) => {
+      const [shift] = shiftsOn(person, day);
+      const came = entriesOn(person, day);
+      const leave = away.find((item) => item.fromDay <= day && item.toDay >= day);
+      if (came.length) {
+        return {
+          hours: came.every((entry) => entry.leftAt) ? countUp(came).hoursWorked : null,
+          isLate: Boolean(shift) && came[0].cameAt - shift.startsAt > LATE_AFTER,
+          isHere: came.some((entry) => isOpen(entry, now)),
+        };
+      }
+      if (leave) return { leave: leave.type };
+      return shift && shift.startsAt <= now ? { isMissed: true } : null;
+    });
+    const { daysWorked, hoursWorked } = countUp(days.flatMap((day) => entriesOn(person, day)));
+    const count = (test) => marks.filter((mark) => mark && test(mark)).length;
+    return {
+      ...toPerson(person),
+      daysPlanned: days.filter((day) => shiftsOn(person, day).length).length,
+      daysWorked,
+      hoursWorked,
+      daysLate: count((mark) => mark.isLate),
+      daysMissed: count((mark) => mark.isMissed),
+      daysOnLeave: away.reduce((sum, leave) => sum + leaveDaysWithin(leave, from, to), 0),
+      daysNotClosed: count((mark) => mark.hours === null && !mark.isHere),
+      marks,
+    };
+  };
+  return { from, to, days, people: people.map(sheetOf) };
+}
+
 function readTimes(body) {
   const cameAt = readMoment(body.cameAt, 'When they came');
   const leftAt = body.leftAt ? readMoment(body.leftAt, 'When they left') : null;
@@ -138,8 +213,11 @@ function readTimes(body) {
 /** `breakSince` is when a break they are still on began. */
 async function addEntry(tx, user, userId, { cameAt, leftAt, breakMinutes = 0, breakSince }, note) {
   if (breakMinutes * MINUTE > (leftAt ?? new Date()) - cameAt) throw ApiError.badRequest('The break is longer than the time they were here. Change the break too.');
+  // Someone who hasn't left is here until now, unless they forgot to say so.
+  const stillHere = new Date(Date.now() - FORGOTTEN_AFTER);
+  const until = leftAt ?? (cameAt > stillHere ? new Date() : new Date(cameAt.getTime() + 1));
   const clash = await tx.attendance.count({
-    where: { userId, ...inUse, cameAt: { lt: leftAt ?? new Date(cameAt.getTime() + 1) }, OR: [{ leftAt: { gt: cameAt } }, { leftAt: null, cameAt: { gte: cameAt } }] },
+    where: { userId, ...inUse, cameAt: { lt: until }, OR: [{ leftAt: { gt: cameAt } }, { leftAt: null, cameAt: { gte: cameAt } }, { leftAt: null, cameAt: { gt: stillHere } }] },
   });
   if (clash) throw ApiError.conflict('There is already an entry at that time. Correct that one.', { code: 'HAS_ENTRY' });
   await tx.attendance.create({
@@ -186,11 +264,5 @@ export async function correctAttendance(user, id, body) {
 /** Days and hours at work in a period without the breaks, by person: `Map(userId → { daysWorked, hoursWorked, openEntries })`. */
 export async function workedDuring(db, userIds, from, to) {
   const entries = await entriesDuring({ userId: { in: userIds } }, from, to, db);
-  return new Map(
-    userIds.map((id) => {
-      const own = entries.filter((entry) => entry.userId === id);
-      const hours = own.reduce((sum, entry) => sum + (entry.leftAt ? timesOf(entry).worked : 0), 0) / HOUR;
-      return [id, { daysWorked: new Set(own.map((entry) => localDay(entry.cameAt))).size, hoursWorked: Math.round(hours * 100) / 100, openEntries: own.filter((entry) => !entry.leftAt).length }];
-    }),
-  );
+  return new Map(userIds.map((id) => [id, countUp(entries.filter((entry) => entry.userId === id))]));
 }

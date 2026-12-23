@@ -3,6 +3,7 @@ import { ApiError } from '../../utils/ApiError.js';
 import { fromDateColumn, localDay, toDateColumn } from '../../utils/localTime.js';
 import { moveDay } from '../../utils/payMath.js';
 import { readChoice, readDay, readFlag, readId, readPercent, readPrice, readText } from '../../utils/readBody.js';
+import { SHARE_KINDS, toTerms } from './doctorShare.service.js';
 import { leaveBalances } from './leave.service.js';
 import { LICENCE_NOTICE_DAYS } from './licence.service.js';
 import { listStaffPapers } from './staffPaper.service.js';
@@ -28,7 +29,7 @@ export async function findPerson(hospitalId, id, message = 'Staff account not fo
   return person;
 }
 
-/** One person: the account, the job, every salary they have had, their leave this year and their papers. */
+/** One person: the account, the job, every salary and share of the fees they have had, their leave this year and their papers. */
 export async function getPerson(hospitalId, id) {
   const person = await findPerson(hospitalId, id);
   const employment = await prisma.employment.findUnique({
@@ -38,11 +39,15 @@ export async function getPerson(hospitalId, id) {
       salaries: { select: { id: true, effectiveFrom: true, basis: true, amount: true, lines: true, createdAt: true, createdBy: { select: { name: true } } }, orderBy: [{ effectiveFrom: 'desc' }, { id: 'desc' }] },
     },
   });
+  const shareTerms = await prisma.doctorShareTerms.findMany({
+    where: { userId: id }, omit: { hospitalId: true, userId: true, createdById: true }, include: { createdBy: { select: { name: true } } }, orderBy: [{ effectiveFrom: 'desc' }, { id: 'desc' }],
+  });
   const { salaries = [], ...job } = employment ?? {};
   return {
     ...person,
     employment: employment ? toEmployment(job) : null,
     salaries: salaries.map(({ createdBy, ...salary }) => ({ ...salary, amount: Number(salary.amount), effectiveFrom: fromDateColumn(salary.effectiveFrom), createdBy: createdBy.name })),
+    shareTerms: shareTerms.map(({ createdBy, ...terms }) => ({ ...toTerms(terms), createdBy: createdBy.name })),
     leave: await leaveBalances(hospitalId, id),
     papers: await listStaffPapers(id),
   };
@@ -94,19 +99,49 @@ export function readPayLines(raw, { allowPercent = true } = {}) {
   });
 }
 
+/** Compared by field: the database keeps the fields of a line in an order of its own. */
+const isSameLines = (one, other) => one.length === other.length && one.every((line, i) => ['name', 'kind', 'isPercent', 'amount'].every((field) => line[field] === other[i][field]));
+
 /** Set what someone is paid from a day on. What they had before stays to be seen. */
 export async function setSalary(user, id, body) {
   const { hospitalId } = user;
-  const person = await getPerson(hospitalId, id);
-  if (!person.employment) throw ApiError.badRequest('Write down the job first');
+  await findPerson(hospitalId, id);
+  if (!(await prisma.employment.count({ where: { userId: id } }))) throw ApiError.badRequest('Write down the job first');
   const basis = readChoice(body.basis, BASES, 'Choose whether the pay is for a month, a day or an hour');
   const effectiveFrom = readDay(body.effectiveFrom, 'The day it starts');
   const amount = readPrice(body.amount, 'The pay');
   if (!amount) throw ApiError.badRequest('Enter the pay');
   const lines = readPayLines(body.lines ?? []);
-  const [latest] = person.salaries;
-  const isSame = latest && latest.basis === basis && latest.effectiveFrom === effectiveFrom && latest.amount === amount && JSON.stringify(latest.lines) === JSON.stringify(lines);
-  if (!isSame) await prisma.salary.create({ data: { userId: id, effectiveFrom: toDateColumn(effectiveFrom), basis, amount, lines, createdById: user.id } });
+  await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT user_id FROM employments WHERE user_id = ${id} FOR NO KEY UPDATE`; // pressed twice
+    const latest = await tx.salary.findFirst({ where: { userId: id }, orderBy: [{ effectiveFrom: 'desc' }, { id: 'desc' }] });
+    const isSame = latest && latest.basis === basis && fromDateColumn(latest.effectiveFrom) === effectiveFrom && Number(latest.amount) === amount && isSameLines(latest.lines, lines);
+    if (!isSame) await tx.salary.create({ data: { userId: id, effectiveFrom: toDateColumn(effectiveFrom), basis, amount, lines, createdById: user.id } });
+  });
+  return getPerson(hospitalId, id);
+}
+
+/** Who does work a share can be given for: doctors, and in radiology whoever writes the reports. */
+const SHARED_WORK = { DOCTOR: Object.keys(SHARE_KINDS), RADIOGRAPHER: ['EXAMINATION'] };
+
+/** Set what part of the fees someone gets, for bills paid from a day on. Empty means none. What they had before stays to be seen. */
+export async function setShareTerms(user, id, body) {
+  const { hospitalId } = user;
+  const { role } = await findPerson(hospitalId, id);
+  if (!SHARED_WORK[role]) throw ApiError.badRequest('Only doctors, and those who report examinations, get a share of the fees');
+  if (!(await prisma.employment.count({ where: { userId: id } }))) throw ApiError.badRequest('Write down the job first');
+  const effectiveFrom = readDay(body.effectiveFrom, 'The day it starts');
+  const labels = { VISIT: 'Visits', EMERGENCY: 'Emergency visits', OPERATION: 'Operations', ANAESTHETIC: 'Anaesthetics', EXAMINATION: 'Examinations', SERVICE: 'Services' };
+  const percents = Object.fromEntries(
+    Object.entries(SHARE_KINDS).map(([kind, field]) => [field, SHARED_WORK[role].includes(kind) && (body[field] ?? '') !== '' ? readPercent(body[field], labels[kind]) : 0]),
+  );
+  await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT user_id FROM employments WHERE user_id = ${id} FOR NO KEY UPDATE`; // pressed twice
+    const latest = await tx.doctorShareTerms.findFirst({ where: { userId: id }, orderBy: [{ effectiveFrom: 'desc' }, { id: 'desc' }] });
+    if (!latest && !Object.values(percents).some(Boolean)) throw ApiError.badRequest('Enter a percentage');
+    const isSame = latest && fromDateColumn(latest.effectiveFrom) === effectiveFrom && Object.entries(percents).every(([field, percent]) => Number(latest[field]) === percent);
+    if (!isSame) await tx.doctorShareTerms.create({ data: { ...percents, hospitalId, userId: id, effectiveFrom: toDateColumn(effectiveFrom), createdById: user.id } });
+  });
   return getPerson(hospitalId, id);
 }
 

@@ -4,8 +4,10 @@ import { ApiError } from '../../utils/ApiError.js';
 import { localDay, toDateColumn } from '../../utils/localTime.js';
 import { readChoice, readComingDay, readFlag, readMoment, readPastDay, readText, readWholeNumber } from '../../utils/readBody.js';
 import { tellOfRefund } from './appointment.service.js';
+import { endBloodOf, tellBloodEnded } from './bloodRequest.service.js';
 import { notify } from './notice.service.js';
 import { findRecord } from './patientAccess.service.js';
+import { cancelPlanned, tellCancelled } from './surgery.service.js';
 import { dropAllergy, noteAllergy } from './vitals.service.js';
 
 /**
@@ -22,6 +24,13 @@ async function close(table, where, data, message) {
   const { count } = await table.updateMany({ where, data });
   if (!count) throw ApiError.notFound(message);
 }
+
+/** Two people writing down the same thing take turns, so that the second sees the first. */
+const inTurn = (patientId, write) =>
+  prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM patients WHERE id = ${patientId} FOR NO KEY UPDATE`;
+    await write(tx);
+  });
 
 // Allergies, outside a visit
 
@@ -44,10 +53,12 @@ export async function addProblem(user, patientId, body) {
   if (code && !/^[A-Z]\d[0-9A-Z](\.[0-9A-Z]{1,4})?$/.test(code)) throw ApiError.badRequest('The ICD-10 code looks like E11 or E11.9');
   const since = asColumn(readPastDay(body, 'since', 'When it began'));
   const note = readText(body, 'note', 'Note', { maxLength: 500 });
-  if (await prisma.problem.count({ where: { patientId, closedAt: null, name: { equals: name, mode: 'insensitive' } } })) {
-    throw ApiError.conflict(`${name} is already on the list`);
-  }
-  await prisma.problem.create({ data: { ...entry(user, patientId), name, code, since, note, addedById: user.id } });
+  await inTurn(patientId, async (tx) => {
+    if (await tx.problem.count({ where: { patientId, closedAt: null, name: { equals: name, mode: 'insensitive' } } })) {
+      throw ApiError.conflict(`${name} is already on the list`);
+    }
+    await tx.problem.create({ data: { ...entry(user, patientId), name, code, since, note, addedById: user.id } });
+  });
 }
 
 export async function closeProblem(user, patientId, id, body) {
@@ -76,11 +87,13 @@ export async function addVaccination(user, patientId, body) {
     note: readText(body, 'note', 'Note', { maxLength: 255 }),
   };
   // The same dose twice is a second click or a second person writing it down.
-  const known = await prisma.vaccination.count({
-    where: { patientId, removedAt: null, givenOn: vaccination.givenOn, vaccine: { equals: vaccination.vaccine, mode: 'insensitive' } },
+  await inTurn(patientId, async (tx) => {
+    const known = await tx.vaccination.count({
+      where: { patientId, removedAt: null, givenOn: vaccination.givenOn, vaccine: { equals: vaccination.vaccine, mode: 'insensitive' } },
+    });
+    if (known) throw ApiError.conflict(`${vaccination.vaccine} is already written down for that day`);
+    await tx.vaccination.create({ data: { ...vaccination, ...entry(user, patientId), addedById: user.id } });
   });
-  if (known) throw ApiError.conflict(`${vaccination.vaccine} is already written down for that day`);
-  await prisma.vaccination.create({ data: { ...vaccination, ...entry(user, patientId), addedById: user.id } });
 }
 
 export async function removeVaccination(user, patientId, id, body) {
@@ -164,7 +177,7 @@ export async function recordDeath(user, patientId, body) {
   };
   const reason = 'The patient has died';
 
-  const { paid, waiting } = await prisma.$transaction(async (tx) => {
+  const { paid, waiting, surgeries, blood } = await prisma.$transaction(async (tx) => {
     // Waits for a booking being made now, and makes the next one wait (patientBooking.service.js).
     const [{ died_at: known }] = await tx.$queryRaw`SELECT died_at FROM patients WHERE id = ${patientId} FOR UPDATE`;
     if (known) throw ApiError.conflict("This patient's death is already on record.", { code: 'PATIENT_DIED' });
@@ -176,14 +189,16 @@ export async function recordDeath(user, patientId, body) {
     });
     await tx.appointment.updateMany({ where: { patientId, status: 'BOOKED' }, data: { status: 'CANCELLED', cancelReason: reason } });
     await tx.admission.updateMany({ where: { patientId, status: 'REQUESTED' }, data: { status: 'CANCELLED', cancelReason: reason } });
-    await tx.surgery.updateMany({
-      where: { admission: { patientId }, status: 'PLANNED' },
-      data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledById: user.id, cancelReason: reason },
-    });
+    const surgeries = await cancelPlanned(tx, user, { admission: { patientId } }, reason);
+    // A summary written before said how they would leave.
+    await tx.admission.updateMany({ where: { patientId, status: 'ADMITTED', readyAt: { not: null } }, data: { outcome: 'DIED', outcomeNote: null } });
     await tx.referral.updateMany({ where: { patientId, status: { in: ['SENT', 'ACCEPTED'] }, toDoctorId: { not: null } }, data: { status: 'CANCELLED' } });
-    return { paid: open.filter(({ status, paidBill }) => status === 'BOOKED' && paidBill), waiting: open.filter(({ status }) => status === 'CHECKED_IN') };
+    const blood = await endBloodOf(tx, user, patientId, 'has died', { mayRun: true });
+    return { surgeries, blood, paid: open.filter(({ status, paidBill }) => status === 'BOOKED' && paidBill), waiting: open.filter(({ status }) => status === 'CHECKED_IN') };
   });
 
+  await tellCancelled(user, surgeries);
+  await tellBloodEnded(user, blood);
   for (const { paidBill } of paid) await tellOfRefund(user, patient.name, paidBill);
   // Not while the family waits: the number isn't called any more, and the desk ends the visit.
   for (const { id, tokenNo, doctor, doctorId } of waiting) {
@@ -200,5 +215,7 @@ export async function cancelDeath(user, patientId, body) {
     await tx.$queryRaw`SELECT id FROM patients WHERE id = ${patientId} FOR UPDATE`;
     await close(tx.death, { patientId, cancelledAt: null }, { cancelledAt: new Date(), cancelledById: user.id, cancelReason }, 'There is no death on record');
     await tx.patient.update({ where: { id: patientId }, data: { diedAt: null } });
+    // The doctor says again how they leave, with a new summary.
+    await tx.admission.updateMany({ where: { patientId, status: 'ADMITTED', outcome: 'DIED' }, data: { readyAt: null, outcome: null, outcomeNote: null } });
   });
 }

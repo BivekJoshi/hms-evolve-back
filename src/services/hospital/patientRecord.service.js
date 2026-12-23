@@ -3,11 +3,12 @@ import prisma from '../../lib/prisma.js';
 import { patientSelect } from '../../lib/selects.js';
 import { fromDateColumn } from '../../utils/localTime.js';
 import { paginate } from '../../utils/pagination.js';
-import { isId } from '../../utils/readBody.js';
+import { toPatientNo } from '../../utils/search.js';
 import { staysOf } from './admissionView.service.js';
 import { visibleTo } from './appointment.service.js';
 import { readLetterhead } from './letterhead.service.js';
 import { toPatient } from './patient.service.js';
+import { readFamily } from './maternityView.service.js';
 import { findRecord, papersOf, patientsOf, worksWith } from './patientAccess.service.js';
 import { decisionSelect, readProblems, readWarnings, toDecision } from './patientAlerts.service.js';
 import { stillToBook } from './patientBooking.service.js';
@@ -38,8 +39,8 @@ const RECENT = 20;
  */
 export async function listRecords(user, query) {
   const where = { AND: [patientsOf(user), filterPatients(user, query)] };
-  const patientNo = Number(query.search);
-  const exact = isId(patientNo) ? await prisma.patient.findFirst({ where: { AND: [where, { patientNo }] }, select: patientSelect }) : null;
+  const patientNo = toPatientNo(query.search);
+  const exact = patientNo ? await prisma.patient.findFirst({ where: { AND: [where, { patientNo }] }, select: patientSelect }) : null;
   const findNewest = (range, others = {}) =>
     prisma.patient.findMany({ where: { AND: [where, others] }, ...range, select: patientSelect, orderBy: { id: 'desc' } });
 
@@ -173,8 +174,8 @@ async function readConsents(patientId) {
 }
 
 /** What keeps the patient safe: for nurses and doctors. */
-async function readHealth(patientId) {
-  const [allergies, decisions, vaccinations, wounds, consents, doctorsElsewhere, death] = await Promise.all([
+async function readHealth(user, patientId) {
+  const [allergies, decisions, vaccinations, wounds, consents, doctorsElsewhere, death, family] = await Promise.all([
     readAllergies(patientId),
     prisma.resuscitation.findMany({ where: { patientId }, select: decisionSelect, orderBy: { id: 'desc' } }),
     readVaccinations(patientId),
@@ -185,8 +186,9 @@ async function readHealth(patientId) {
       where: { patientId, cancelledAt: null },
       select: { id: true, diedAt: true, place: true, cause: true, isPoliceCase: true, toldTo: true, note: true, createdAt: true, recordedBy: by },
     }),
+    readFamily(user, patientId),
   ]);
-  return { ...allergies, resuscitations: decisions.map(toDecision), vaccinations, wounds, consents, doctorsElsewhere, death: death && toDeath(death) };
+  return { ...allergies, ...family, resuscitations: decisions.map(toDecision), vaccinations, wounds, consents, doctorsElsewhere, death: death && toDeath(death) };
 }
 
 /** The doctors' part. */
@@ -210,7 +212,7 @@ export async function openRecord(user, patientId) {
     readVisits(user, patientId),
     readWarnings(patientId, isMedical ? null : OPEN_WARNINGS),
     isDesk ? readToBook(patientId) : undefined,
-    isMedical ? readHealth(patientId) : null,
+    isMedical ? readHealth(user, patientId) : null,
     isDoctor ? readNotes(user, patientId) : null,
   ]);
   return { patient, hospital, now, contacts, papers, ...visits, warnings, toBook, health, notes };

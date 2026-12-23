@@ -1,7 +1,11 @@
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
+import { isStillTaken } from '../../utils/doseTimes.js';
 import { readText, readWholeNumber } from '../../utils/readBody.js';
+import { notify } from './notice.service.js';
+import { unansweredAllergies } from './prescribing.service.js';
 import { assertArrived, findVisit, openVisit } from './visit.service.js';
+import { orderedFor } from './wardChart.service.js';
 
 /** What a nurse or doctor takes down while the patient waits: readings, and allergies. */
 
@@ -20,9 +24,9 @@ const DECIMAL = {
   height: ['Height (cm)', { min: 20, max: 260 }],
 };
 
-const isBlank = (value) => value === undefined || value === null || value === '';
+export const isBlank = (value) => value === undefined || value === null || value === '';
 
-function readDecimal(raw, label, { min, max }) {
+export function readDecimal(raw, label, { min, max }) {
   const value = Math.round(Number(raw) * 10) / 10;
   if (typeof raw === 'boolean' || !Number.isFinite(value)) throw ApiError.badRequest(`${label} must be a number`);
   if (value < min || value > max) throw ApiError.badRequest(`${label} must be from ${min} to ${max}`);
@@ -62,22 +66,43 @@ export async function recordVitals(user, appointmentId, body) {
 
 /** Note an allergy, or with `{ none: true }` that the patient was asked and has none. */
 export async function noteAllergy(user, patientId, body) {
-  const known = await prisma.allergy.findMany({
-    where: { patientId, removedAt: null },
-    select: { substance: true },
-  });
-
-  if (body.none === true) {
-    if (known.length) throw ApiError.conflict('This patient has allergies on record. Remove them first if they are wrong.', { code: 'HAS_ALLERGIES' });
-  } else {
-    const substance = readText(body, 'substance', 'Allergy', { maxLength: 120, required: true });
-    const reaction = readText(body, 'reaction', 'Reaction', { maxLength: 255 });
-    if (known.some((allergy) => allergy.substance.toLowerCase() === substance.toLowerCase())) {
-      throw ApiError.conflict(`${substance} is already on record`);
+  await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM patients WHERE id = ${patientId} FOR NO KEY UPDATE`; // two people writing the same take turns
+    const known = await tx.allergy.findMany({ where: { patientId, removedAt: null }, select: { substance: true } });
+    if (body.none === true) {
+      if (known.length) throw ApiError.conflict('This patient has allergies on record. Remove them first if they are wrong.', { code: 'HAS_ALLERGIES' });
+    } else {
+      const substance = readText(body, 'substance', 'Allergy', { maxLength: 120, required: true });
+      const reaction = readText(body, 'reaction', 'Reaction', { maxLength: 255 });
+      if (known.some((allergy) => allergy.substance.toLowerCase() === substance.toLowerCase())) {
+        throw ApiError.conflict(`${substance} is already on record`);
+      }
+      await tx.allergy.create({ data: { hospitalId: user.hospitalId, patientId, substance, reaction, isSevere: body.isSevere === true, addedById: user.id } });
     }
-    await prisma.allergy.create({ data: { hospitalId: user.hospitalId, patientId, substance, reaction, isSevere: body.isSevere === true, addedById: user.id } });
-  }
-  await prisma.patient.update({ where: { id: patientId }, data: { allergiesCheckedAt: new Date() } });
+    await tx.patient.update({ where: { id: patientId }, data: { allergiesCheckedAt: new Date() } });
+  });
+  if (body.none !== true) await tellOfOrdered(user, patientId);
+}
+
+/** Someone in a bed may be given just this. The doctors who can stop it hear at once, and the nurse is asked at the next dose (wardChart.service.js). */
+async function tellOfOrdered(user, patientId) {
+  const stay = await prisma.admission.findFirst({ where: { patientId, status: 'ADMITTED' }, select: { id: true, appointmentId: true, doctorId: true, patient: { select: { name: true } } } });
+  if (!stay) return;
+  const ordered = await prisma.prescribedMedicine.findMany({
+    where: { ...orderedFor(stay), stop: null },
+    select: { medicineId: true, name: true, frequency: true, duration: true, consultation: { select: { doctorId: true, finishedAt: true, warnings: true } } },
+    orderBy: { id: 'desc' },
+  });
+  const running = ordered.filter((medicine) => isStillTaken({ ...medicine, orderedAt: medicine.consultation.finishedAt }));
+  const found = await unansweredAllergies(user.hospitalId, patientId, running);
+  if (!found.length) return;
+  await notify(user, {
+    to: [stay.doctorId, ...found.map(({ positions: [position] }) => running[position - 1].consultation.doctorId)],
+    text: `Check what is ordered for ${stay.patient.name}. ${found.map(({ text }) => text).join('. ')}`,
+    page: 'STAY',
+    targetId: stay.id,
+    isUrgent: true,
+  });
 }
 
 /**

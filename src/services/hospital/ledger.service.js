@@ -79,10 +79,22 @@ function linesBetween(hospitalId, from, to) {
         (CASE s.source WHEN 'STOCK_GIVEN' THEN 'MEDICINE_COST' WHEN 'STOCK_ADDED' THEN 'OPENING' ELSE 'STOCK_LOSS' END, -s.value)
       ) AS line(role, amount)
 
-      -- Suppliers: owed when the medicines come, paid or credited later
+      -- The general store, the same way
+      UNION ALL
+      SELECT s.source, to_char(s.day, 'YYYYMMDD')::int, NULL, NULL, s.day::timestamp, s.day, line.role, NULL, line.amount
+      FROM (
+        SELECT CASE WHEN change IN ('ISSUED', 'RETURNED') THEN 'STORE_GIVEN' WHEN change = 'RECEIVED' THEN 'STORE_ADDED' ELSE 'STORE_LOST' END AS source,
+               ${dayOf('created_at')} AS day, value
+        FROM store_movements WHERE hospital_id = ${hospitalId} AND delivery_id IS NULL AND ${during('created_at')}
+      ) s CROSS JOIN LATERAL (VALUES
+        ('STORE', s.value),
+        (CASE s.source WHEN 'STORE_GIVEN' THEN 'STORE_USED' WHEN 'STORE_ADDED' THEN 'OPENING' ELSE 'STORE_LOSS' END, -s.value)
+      ) AS line(role, amount)
+
+      -- Suppliers: owed when the goods come, paid or credited later
       UNION ALL
       SELECT 'DELIVERY', d.id, d.delivery_no, p.name, d.created_at, ${dayOf('d.created_at')}, line.role, NULL, line.amount
-      FROM deliveries d JOIN suppliers p ON p.id = d.supplier_id CROSS JOIN LATERAL (VALUES ('STOCK', d.total), ('SUPPLIERS', -d.total)) AS line(role, amount)
+      FROM deliveries d JOIN suppliers p ON p.id = d.supplier_id CROSS JOIN LATERAL (VALUES (CASE WHEN d.is_store THEN 'STORE' ELSE 'STOCK' END, d.total), ('SUPPLIERS', -d.total)) AS line(role, amount)
       WHERE d.hospital_id = ${hospitalId} AND ${during('d.created_at')}
       UNION ALL
       SELECT x.source, x.source_id, NULL, x.about, x.at, x.day, line.role, NULL, x.sign * line.amount
@@ -189,13 +201,14 @@ const GROUPS = {
   BILLS: ['BILL', 'REFUND'],
   DEPOSITS: ['DEPOSIT'],
   STOCK: ['STOCK_GIVEN', 'STOCK_ADDED', 'STOCK_LOST'],
+  STORE: ['STORE_GIVEN', 'STORE_ADDED', 'STORE_LOST'],
   SUPPLIERS: ['DELIVERY', 'SUPPLIER_PAYMENT', 'SUPPLIER_PAYMENT_CANCELLED'],
   SALARIES: ['PAYROLL', 'PAYROLL_CANCELLED', 'SALARY', 'SALARY_CANCELLED'],
   CASH: ['CASH_COUNT'],
   ENTRIES: ['ENTRY', 'ENTRY_CANCELLED'],
 };
 
-const only = (group) => (GROUPS[group] ? Prisma.sql`WHERE source IN (${Prisma.join(GROUPS[group])})` : Prisma.empty);
+const only = (group) => (Object.hasOwn(GROUPS, group ?? '') ? Prisma.sql`WHERE source IN (${Prisma.join(GROUPS[group])})` : Prisma.empty);
 
 /** One page of entries, newest first, each with its lines. */
 export async function readJournal(hospitalId, { from, to, group, skip, take }) {

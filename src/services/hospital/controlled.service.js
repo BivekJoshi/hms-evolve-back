@@ -67,6 +67,25 @@ export async function writeInRegister(tx, user, medicineId, movementId, { patien
   });
 }
 
+/** Of these medicines the controlled ones, locked as by lockIfControlled(), with how many there are of each: `Map(id → quantity)`. */
+export async function lockControlled(tx, medicineIds) {
+  const rows = await tx.$queryRaw`SELECT id FROM medicines WHERE id = ANY(${[...new Set(medicineIds)]}::int[]) AND sale_rule = 'CONTROLLED' ORDER BY id FOR NO KEY UPDATE`;
+  const ids = rows.map((row) => row.id);
+  const sums = await tx.stockBatch.groupBy({ by: ['medicineId'], where: { medicineId: { in: ids } }, _sum: { quantity: true } });
+  const there = new Map(sums.map((row) => [row.medicineId, row._sum.quantity ?? 0]));
+  return new Map(ids.map((id) => [id, there.get(id) ?? 0]));
+}
+
+/** The lines for many movements that brought something in. `controlled` is what lockControlled() gave before them, and is counted on. */
+export async function writeManyInRegister(tx, user, controlled, movements) {
+  const lines = movements.filter(({ medicineId }) => controlled.has(medicineId)).map(({ id, medicineId, quantity }) => {
+    const balance = controlled.get(medicineId) + quantity;
+    controlled.set(medicineId, balance);
+    return { hospitalId: user.hospitalId, medicineId, movementId: id, balance, recordedById: user.id };
+  });
+  if (lines.length) await tx.controlledEntry.createMany({ data: lines });
+}
+
 /** One medicine's register for a period: this month unless days are given. Oldest first, as on paper. */
 export async function readRegister(hospitalId, medicineId, query) {
   const medicine = await findMedicine(hospitalId, medicineId);

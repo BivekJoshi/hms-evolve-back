@@ -34,18 +34,20 @@ export function moveMonths(day, count) {
  * `salary` is `{ basis, amount, lines }`. A monthly salary and fixed allowances are
  * paid for the share of the period that was employed and not on unpaid leave; a daily
  * or hourly wage is paid for what was worked. Percentages are of that basic pay. Fixed
- * deductions come off whole. `extras` are added as they are.
+ * deductions come off whole. `extras` are added as they are, and so is `feeShare`, a doctor's
+ * share of the fees; somebody may be paid by that alone, and then `salary` is null.
  */
-export function workOutPay({ salary, periodDays, employedDays, unpaidDays, daysWorked, hoursWorked, extras = [] }) {
+export function workOutPay({ salary, periodDays, employedDays, unpaidDays, daysWorked, hoursWorked, extras = [], feeShare = 0 }) {
   const share = Math.max(0, employedDays - unpaidDays) / periodDays;
-  const rate = toPaisa(salary.amount);
-  const basic = Math.round({ MONTHLY: rate * share, DAILY: rate * daysWorked, HOURLY: rate * hoursWorked }[salary.basis]);
+  const rate = toPaisa(salary?.amount ?? 0);
+  const basic = Math.round({ MONTHLY: rate * share, DAILY: rate * daysWorked, HOURLY: rate * hoursWorked }[salary?.basis ?? 'MONTHLY']);
 
-  const lines = [{ name: 'Basic pay', kind: 'EARNING', paisa: basic }];
-  for (const line of salary.lines) {
+  const lines = salary ? [{ name: 'Basic pay', kind: 'EARNING', paisa: basic }] : [];
+  for (const line of salary?.lines ?? []) {
     const fixed = toPaisa(line.amount) * (line.kind === 'EARNING' ? share : Number(share > 0));
     lines.push({ name: line.name, kind: line.kind, paisa: Math.round(line.isPercent ? (basic * line.amount) / 100 : fixed) });
   }
+  if (feeShare > 0) lines.push({ name: 'Share of fees', kind: 'EARNING', isShare: true, paisa: toPaisa(feeShare) });
   for (const extra of extras) lines.push({ ...extra, paisa: toPaisa(extra.amount) });
 
   const sum = (kind) => lines.reduce((total, line) => total + (line.kind === kind ? line.paisa : 0), 0);

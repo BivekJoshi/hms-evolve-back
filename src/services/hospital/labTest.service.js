@@ -2,11 +2,11 @@ import { SampleType } from '@prisma/client';
 import prisma from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { paginate } from '../../utils/pagination.js';
-import { readChoice, readFlag, readPrice, readText } from '../../utils/readBody.js';
+import { readChoice, readFields, readFlag, readPrice, readText } from '../../utils/readBody.js';
 
 /** The tests a hospital's lab does, what each measures, and what is normal. */
 
-const MAX_PARTS = 40;
+export const MAX_PARTS = 40;
 const RANGES = ['men', 'women', 'child'];
 const LABELS = { men: 'men', women: 'women', child: 'children' };
 
@@ -60,7 +60,7 @@ function readLimit(raw, label) {
   return Math.round(value * 10_000) / 10_000;
 }
 
-function readPart(raw, index) {
+export function readPart(raw, index) {
   const part = raw && typeof raw === 'object' ? raw : {};
   const name = readText(part, 'name', `The name of part ${index + 1}`, { maxLength: 120, required: true });
   const isText = part.isText === true;
@@ -86,10 +86,14 @@ function readPart(raw, index) {
   return data;
 }
 
+export const TEST_FIELDS = {
+  name: (body) => readText(body, 'name', 'Test name', { maxLength: 160, required: true }),
+  sample: (body) => readChoice(body.sample, Object.values(SampleType), 'Choose the sample it needs'),
+  price: (body) => readPrice(body.price, 'Price'),
+};
+
 async function readTest(hospitalId, body, exceptId) {
-  const name = readText(body, 'name', 'Test name', { maxLength: 160, required: true });
-  const sample = readChoice(body.sample, Object.values(SampleType), 'Choose the sample it needs');
-  const price = readPrice(body.price, 'Price');
+  const { name, sample, price } = readFields(TEST_FIELDS, body);
   if (!Array.isArray(body.parts) || !body.parts.length) throw ApiError.badRequest('Say what the test measures: at least one part');
   if (body.parts.length > MAX_PARTS) throw ApiError.badRequest(`A test can have at most ${MAX_PARTS} parts`);
   const parts = body.parts.map(readPart);

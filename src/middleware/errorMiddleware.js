@@ -26,12 +26,18 @@ function describeExpected(err) {
   if (err instanceof Prisma.PrismaClientKnownRequestError) {
     if (err.code === 'P2002') {
       const target = err.meta?.target;
-      const fields = (Array.isArray(target) ? target : [target]).filter(Boolean).join(', ');
+      const fields = (Array.isArray(target) ? target : [target]).filter((field) => field && field !== 'hospital_id').join(', ').replaceAll('_', ' ');
       return [409, fields ? `A record with this ${fields} already exists` : 'This record already exists'];
     }
     if (err.code === 'P2003') return [409, 'This is still linked to other records'];
     if (err.code === 'P2025') return [404, 'Resource not found'];
   }
+  // The database refuses anything new about an unknown patient whose record was joined to another in the meantime.
+  if (/\bJOINED_PATIENT\b/.test(err.message)) return [409, 'This patient turned out to be somebody who has a record. Open the patient again.'];
+  // Two people changed one patient at the same moment, and the database let one of them go first.
+  if (err.code === 'P2034' || /deadlock detected|\b40P01\b/.test(err.message)) return [409, 'Somebody else was changing the same patient at this moment, so nothing was saved. Try again.'];
+  // Each number was within its limit, but multiplied they are more than the database holds.
+  if (/numeric field overflow/.test(err.message)) return [400, 'This adds up to too large an amount. Check the numbers.'];
   return null;
 }
 

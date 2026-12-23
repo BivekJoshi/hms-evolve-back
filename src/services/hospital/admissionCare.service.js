@@ -5,6 +5,7 @@ import { readChoice, readText } from '../../utils/readBody.js';
 import { findAdmission, openAdmission } from './admissionView.service.js';
 import { assertListed, readMedicines, readNotes } from './consultation.service.js';
 import { cancelLabOrder, createLabOrder } from './labOrder.service.js';
+import { assertAlive } from './patientBooking.service.js';
 import { answerWarnings, checkMedicines } from './prescribing.service.js';
 import { assertAdmitted, lockStay } from './stayAccount.service.js';
 import { dropAllergy, noteAllergy, readReadings } from './vitals.service.js';
@@ -83,6 +84,7 @@ async function writeNote(user, id, kind, body) {
     const stay = await lockStay(tx, user, id);
     if (await tx.consultation.count({ where: { admissionId: id, editor } })) return;
     assertAdmitted(stay);
+    if (medicines.length) await assertAlive(tx, stay.patientId); // notes can still be written
     const { id: consultationId } = await tx.consultation.create({
       data: { ...notes, ...answered, kind, editor, hospitalId: user.hospitalId, patientId: stay.patientId, admissionId: id, doctorId: user.id },
       select: { id: true },

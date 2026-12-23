@@ -29,10 +29,13 @@ export const getJournal = asyncHandler(async (req, res) => {
   res.json({ success: true, ...(await accounts.journal(req.hospital.id, req.query)) });
 });
 
-export const getJournalFile = asyncHandler(async (req, res) => {
-  const { name, text } = await accounts.journalFile(req.hospital.id, req.query);
-  res.attachment(name).type('text/csv').send(text);
-});
+const csvFile = (read) =>
+  asyncHandler(async (req, res) => {
+    const { name, text } = await read(req.hospital.id, req.query);
+    res.attachment(name).type('text/csv').send(text);
+  });
+export const getJournalFile = csvFile(accounts.journalFile);
+export const getBillsFile = csvFile(accounts.billsFile);
 
 export const getTrialBalance = asyncHandler(async (req, res) => {
   res.json({ success: true, report: await accounts.trialBalance(req.hospital.id, req.query) });

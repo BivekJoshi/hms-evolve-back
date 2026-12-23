@@ -1,6 +1,7 @@
 import { sendPrivateFile } from '../../lib/documentFile.js';
 import * as attendance from '../../services/hospital/attendance.service.js';
 import * as people from '../../services/hospital/employment.service.js';
+import * as shares from '../../services/hospital/doctorShare.service.js';
 import * as leave from '../../services/hospital/leave.service.js';
 import { getMyWork } from '../../services/hospital/myWork.service.js';
 import * as notes from '../../services/hospital/personalNote.service.js';
@@ -9,6 +10,7 @@ import * as roster from '../../services/hospital/roster.service.js';
 import * as papers from '../../services/hospital/staffPaper.service.js';
 import * as workDays from '../../services/hospital/workDay.service.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
+import { readId } from '../../utils/readBody.js';
 
 /** The people who work here. */
 
@@ -20,6 +22,7 @@ const idOf = (req, param) => Number(req.params[param]);
 export const getPerson = asyncHandler(async (req, res) => ok(res, { person: await people.getPerson(req.hospital.id, idOf(req, 'staffId')) }));
 export const saveJob = asyncHandler(async (req, res) => ok(res, { message: 'Job saved', person: await people.saveEmployment(req.hospital.id, idOf(req, 'staffId'), req.body || {}) }));
 export const addSalary = asyncHandler(async (req, res) => ok(res, { message: 'Salary saved', person: await people.setSalary(req.user, idOf(req, 'staffId'), req.body || {}) }, 201));
+export const addShareTerms = asyncHandler(async (req, res) => ok(res, { message: 'Share of the fees saved', person: await people.setShareTerms(req.user, idOf(req, 'staffId'), req.body || {}) }, 201));
 export const getRunningOut = asyncHandler(async (req, res) => ok(res, { papers: await people.papersRunningOut(req.hospital.id) }));
 
 // Their papers
@@ -58,7 +61,7 @@ function sayPlanned(message, planned) {
 
 export const writeLeave = asyncHandler(async (req, res) => {
   const body = req.body || {};
-  const { id } = await people.findPerson(req.hospital.id, Number(body.staffId) || 0);
+  const { id } = await people.findPerson(req.hospital.id, readId(Number(body.staffId), 'Choose who it is for'));
   const result = await leave.askLeave(req.hospital.id, id, body, { approvedBy: req.user.id });
   ok(res, { message: sayPlanned('Leave written down', result.planned), ...result }, 201);
 });
@@ -93,6 +96,9 @@ export const copyWeek = asyncHandler(async (req, res) => {
 
 export const getAttendance = asyncHandler(async (req, res) => ok(res, { attendance: await attendance.getDay(req.hospital.id, req.query) }));
 
+/** GET /hr/attendance/sheet?from=2026-12-01&to=2026-12-31 */
+export const getAttendanceSheet = asyncHandler(async (req, res) => ok(res, { sheet: await attendance.getSheet(req.hospital.id, req.query) }));
+
 export const addAttendance = asyncHandler(async (req, res) => {
   const day = await attendance.addAttendance(req.user, req.body || {});
   ok(res, { message: 'Entry added', attendance: await attendance.getDay(req.hospital.id, { day }) }, 201);
@@ -126,6 +132,16 @@ export const finishPayroll = asyncHandler(async (req, res) => answerRun(res, 'Pa
 export const cancelPayroll = asyncHandler(async (req, res) => answerRun(res, 'Payroll cancelled', await payroll.cancelPayroll(req.user, runId(req), req.body || {})));
 export const paySalaries = asyncHandler(async (req, res) => answerRun(res, 'Payments saved', await payroll.paySalaries(req.user, runId(req), req.body || {}), 201));
 export const cancelPayment = asyncHandler(async (req, res) => answerRun(res, 'Payment cancelled', await payroll.cancelSalaryPayment(req.user, runId(req), idOf(req, 'salaryPaymentId'), req.body || {})));
+
+// The doctors' share of the fees
+
+export const getShares = asyncHandler(async (req, res) => ok(res, { shares: await shares.listShares(req.user, req.query) }));
+export const getShareOf = asyncHandler(async (req, res) => ok(res, { statement: await shares.getShareOf(req.user, idOf(req, 'staffId'), req.query) }));
+export const getMyShare = asyncHandler(async (req, res) => ok(res, { statement: await shares.getOwnShare(req.user, req.query) }));
+export const getSharesFile = asyncHandler(async (req, res) => {
+  const { name, text } = await shares.sharesFile(req.user, req.query);
+  res.attachment(name).type('text/csv').send(text);
+});
 
 // A person's own work
 

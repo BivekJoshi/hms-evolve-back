@@ -5,7 +5,7 @@ import { paginate } from '../../utils/pagination.js';
 import { readMethod } from '../../utils/paymentMethod.js';
 import { isId, readPrice, readText } from '../../utils/readBody.js';
 import { readLetterhead } from './letterhead.service.js';
-import { searchPatients } from './patient.service.js';
+import { patientNotFound, searchPatients } from './patient.service.js';
 
 /**
  * Money a patient pays in advance: when admitted, or for treatment later on.
@@ -30,13 +30,16 @@ export const toDeposit = (patient) => Object.fromEntries(POTS.map((pot) => [pot,
 
 /** The same for a patient's id; null when there is no such patient here. */
 export async function readDepositOf(hospitalId, patientId) {
-  const patient = isId(patientId) ? await prisma.patient.findFirst({ where: { id: patientId, hospitalId }, select: depositColumns }) : null;
+  const patient = isId(patientId) ? await prisma.patient.findFirst({ where: { id: patientId, hospitalId, joinedToId: null }, select: depositColumns }) : null;
   return patient && toDeposit(patient);
 }
 
 export async function lockDeposit(tx, patientId) {
   await tx.$queryRaw`SELECT id FROM patients WHERE id = ${patientId} FOR NO KEY UPDATE`;
-  return toDeposit(await tx.patient.findUnique({ where: { id: patientId }, select: depositColumns }));
+  const { hospitalId, joinedToId, ...columns } = await tx.patient.findUnique({ where: { id: patientId }, select: { hospitalId: true, joinedToId: true, ...depositColumns } });
+  // Joined to another record while we waited for it: money put here now would be lost from sight.
+  if (joinedToId) throw await patientNotFound(hospitalId, patientId);
+  return toDeposit(columns);
 }
 
 /** Change one pot. `amount` is added, so it is negative when money leaves. */
@@ -172,8 +175,8 @@ const depositorSelect = { id: true, patientNo: true, name: true, phone: true, ..
 const toDepositor = ({ depositTreatment, depositMedicine, ...patient }) => ({ ...patient, deposit: toDeposit({ depositTreatment, depositMedicine }) });
 
 async function findDepositor(user, patientId) {
-  const patient = await prisma.patient.findFirst({ where: { id: patientId, hospitalId: user.hospitalId }, select: depositorSelect });
-  if (!patient) throw ApiError.notFound('Patient not found');
+  const patient = await prisma.patient.findFirst({ where: { id: patientId, hospitalId: user.hospitalId, joinedToId: null }, select: depositorSelect });
+  if (!patient) throw await patientNotFound(user.hospitalId, patientId);
   return toDepositor(patient);
 }
 
@@ -219,7 +222,7 @@ export async function listDeposits(user, query) {
   const search = query.search?.toString().trim();
   const held = { hospitalId: user.hospitalId, OR: POTS.map((pot) => ({ [COLUMNS[pot]]: { gt: 0 } })) };
   const where = search
-    ? { hospitalId: user.hospitalId, ...searchPatients(query) }
+    ? { hospitalId: user.hospitalId, joinedToId: null, ...searchPatients(query) }
     : held;
   const [page, sums] = await Promise.all([
     paginate(query, {

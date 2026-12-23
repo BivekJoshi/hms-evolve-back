@@ -359,6 +359,9 @@ test('pictures and files: checked, named, and kept while something shows them', 
   assert.equal((await add('<svg onload="alert(1)"/>')).status, 400);
   assert.equal((await add(PNG, { name: '' })).status, 400);
   assert.equal((await add(Buffer.concat([PNG, Buffer.alloc(3 * 1024 * 1024)]))).status, 400);
+  const broken = new FormData();
+  broken.append('file', new Blob([PNG]), 'door\0.png'); // a form that can't be read to its end
+  assert.equal((await site.post('/files', broken)).status, 400);
   const { status, file } = await add(PNG, { alt: 'The front door' });
   assert.equal(status, 201);
   assert.match(file.key, /^[0-9a-f]{32}\.png$/);

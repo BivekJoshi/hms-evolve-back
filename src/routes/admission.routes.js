@@ -12,11 +12,13 @@ import {
   cancelTests,
   deleteAllergy,
   discharge,
+  putChargeDoctor,
   getAdmission,
   getAdmissions,
   keep,
   move,
   orderTests,
+  putDoctor,
   putHomeDay,
   putNurse,
   tickLeaving,
@@ -49,6 +51,7 @@ router.post('/:admissionId/discharge', desk, requirePermission('bill:create'), d
 const charge = requirePermission('admission:charge');
 router.post('/:admissionId/charges', charge, addCharge);
 router.post('/:admissionId/charges/:chargeId/cancel', charge, cancelCharge);
+router.put('/:admissionId/charges/:chargeId/doctor', charge, putChargeDoctor);
 
 // What has to be done before the patient goes home
 const helper = requirePermission('vitals:record', 'admission:manage', 'pharmacy:dispense');
@@ -60,6 +63,7 @@ const bedside = requirePermission('vitals:record');
 const doctorOnly = requirePermission('consultation:write');
 router.put('/:admissionId/home-day', bedside, putHomeDay);
 router.put('/:admissionId/nurse', bedside, putNurse);
+router.put('/:admissionId/doctor', requirePermission('consultation:write', 'admission:manage'), putDoctor);
 router.post('/:admissionId/vitals', bedside, addVitals);
 router.post('/:admissionId/allergies', bedside, addAllergy);
 router.delete('/:admissionId/allergies/:allergyId', bedside, deleteAllergy);

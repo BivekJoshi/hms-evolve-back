@@ -3,6 +3,8 @@ import { ApiError } from '../../utils/ApiError.js';
 import { fromDateColumn, localDay, toDateColumn } from '../../utils/localTime.js';
 import { moveDay } from '../../utils/payMath.js';
 import { readDay, readId } from '../../utils/readBody.js';
+import { findDoctor } from './doctor.service.js';
+import { notify } from './notice.service.js';
 import { assertAdmitted, lockStay } from './stayAccount.service.js';
 
 /**
@@ -37,6 +39,24 @@ export async function setNurse(user, id, body) {
     assertAdmitted(await lockStay(tx, user, id));
     await changeNurse(tx, user, id, nurseId);
   });
+}
+
+/**
+ * `{ doctorId }`: whom the ward calls, and who hears of results that come later. Every
+ * doctor may treat the patient all the same (staysOf). Answers with the sentence the
+ * audit log keeps, so that it can be told whose patient this was, and when.
+ */
+export async function setDoctor(user, id, body) {
+  const doctor = await findDoctor(user.hospitalId, readId(body.doctorId, 'Choose a doctor'));
+  const { doctor: before, patient } = await prisma.$transaction(async (tx) => {
+    assertAdmitted(await lockStay(tx, user, id));
+    const stay = await tx.admission.findUnique({ where: { id }, select: { doctor: { select: { id: true, name: true } }, patient: { select: { name: true } } } });
+    if (stay.doctor.id !== doctor.id) await tx.admission.update({ where: { id }, data: { doctorId: doctor.id } });
+    return stay;
+  });
+  if (before.id === doctor.id) return 'Saved';
+  await notify(user, { to: [before.id, doctor.id], text: `${doctor.name} is responsible for ${patient.name} now`, page: 'STAY', targetId: id });
+  return `${doctor.name} is responsible now, instead of ${before.name}`;
 }
 
 /** `{ homeOn }`: a day from today on, or null when it can't be told yet. */
